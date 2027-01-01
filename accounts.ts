@@ -29,7 +29,6 @@ import { saveSignInCredential } from "@earendil-works/pi-roam/v1/server/auth";
 import { Secrets, valueUnavailable } from "@earendil-works/pi-roam/v1/server/secrets";
 import { SAID_MAX, SessionControl } from "@earendil-works/pi-roam/v1/sessions";
 import * as Effect from "effect/Effect";
-import type * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import { MailAccounts } from "./accounts.server.ts";
 import {
@@ -44,7 +43,7 @@ import {
 import { type EmailSummary, Mailbox, type MailProblem, MailUnavailable, SignInEnded } from "./mailbox.ts";
 import { messages } from "./messages.ts";
 import { mailPlugin } from "./plugin.ts";
-import { keptMailbox, keptSignIn, type MailSignIn } from "./sign-ins.ts";
+import { keptMailbox, keptSignIn, type MailSignIn, type OpenMailbox } from "./sign-ins.ts";
 import { sortEmail } from "./sort-email.ts";
 import { afterInbox, afterProblem, lookFrom, minuteMs, startedAt, type Watch, wakeText } from "./watch.ts";
 
@@ -102,9 +101,14 @@ export function serveAccounts(host: FacetHost<PiRoamPrincipal>): void {
 			const secrets = self.get(Secrets, {});
 			const runtime = self.registry(ServerRuntime);
 			/** The mailbox of each sign-in, by what the vault calls it: one for all its users, so they renew it in turn. */
-			const mailboxes = new Map<string, Promise<Layer.Layer<Mailbox, MailProblem>>>();
-			/** The last sort of each account: the next waits for it. */
-			const sorts = new Map<AccountId, Promise<unknown>>();
+			const mailboxes = new Map<string, Promise<OpenMailbox>>();
+			/** One sort of an account at a time, and one check. */
+			const sortInTurn = turns();
+			const checkInTurn = turns();
+			/** The accounts whose next check was asked for and hasn't begun. */
+			const askedFor = new Set<AccountId>();
+			/** What listens for new email now, by what the vault calls its sign-in. */
+			const listening = new Map<string, AbortController>();
 			/** The context for work no call carries, once this store is live. */
 			const live = new Promise<Ctx<PiRoamPrincipal>>((resolve) =>
 				self.onLive(async (ctx) => {
@@ -131,19 +135,28 @@ export function serveAccounts(host: FacetHost<PiRoamPrincipal>): void {
 				work: Effect.Effect<A, MailProblem, Mailbox>,
 				ctx: Ctx<PiRoamPrincipal>,
 			): Promise<Result.Result<A, MailProblem>> => {
-				const context = await live;
-				const opening = mailboxes.get(signIn) ?? keptMailbox(secrets, { thing: account, token: signIn }, context);
-				mailboxes.set(signIn, opening);
-				let mailbox: Layer.Layer<Mailbox, MailProblem>;
+				let mailbox: OpenMailbox;
 				try {
-					mailbox = await opening;
+					mailbox = await opened(account, signIn);
 				} catch (error) {
-					mailboxes.delete(signIn);
 					return Result.fail(vaultProblem(error));
 				}
-				return Effect.runPromise(work.pipe(Effect.provide(mailbox), Effect.result), {
+				return Effect.runPromise(work.pipe(Effect.provide(mailbox.layer), Effect.result), {
 					signal: ctx.abortSignal,
 				});
+			};
+
+			/** What an account's sign-in opens, opened once. Rejects when the vault can't give it. */
+			const opened = async (account: AccountId, signIn: string): Promise<OpenMailbox> => {
+				const opening =
+					mailboxes.get(signIn) ?? keptMailbox(secrets, { thing: account, token: signIn }, await live);
+				mailboxes.set(signIn, opening);
+				try {
+					return await opening;
+				} catch (error) {
+					mailboxes.delete(signIn);
+					throw error;
+				}
 			};
 
 			/** As `attempt`, for a caller: a problem is an error in words they can act on. */
@@ -166,17 +179,6 @@ export function serveAccounts(host: FacetHost<PiRoamPrincipal>): void {
 					case "MailRefused":
 						throw failure("refused", reason);
 				}
-			};
-
-			/** Runs `sort` once the account's sorts before it are over. */
-			const inTurn = <A>(account: AccountId, sort: () => Promise<A>): Promise<A> => {
-				const turn = (sorts.get(account) ?? Promise.resolve()).then(sort, sort);
-				sorts.set(account, turn);
-				const over = (): void => {
-					if (sorts.get(account) === turn) sorts.delete(account);
-				};
-				turn.then(over, over);
-				return turn;
 			};
 
 			/** Whether the chat's agents may use the account: one of them may have moved since the watch began. */
@@ -259,18 +261,65 @@ export function serveAccounts(host: FacetHost<PiRoamPrincipal>): void {
 				}, ctx);
 			};
 
+			/** What goes wrong unforeseen in a check is reported, and tried again later. */
+			const checked = (account: AccountId, ctx: Ctx<PiRoamPrincipal>): Promise<void> =>
+				check(account, ctx).catch((error: unknown) => {
+					if (ctx.abortSignal?.aborted !== true) reportError(`mail: a check of ${account}`, error, ctx);
+				});
+
+			/** Checks an account now instead of when it is due. Many emails at once need only one check after them. */
+			const checkNow = async (account: AccountId, ctx: Ctx<PiRoamPrincipal>): Promise<void> => {
+				if (askedFor.has(account)) return;
+				askedFor.add(account);
+				await checkInTurn(account, () => {
+					askedFor.delete(account);
+					return runtime.value.host.root(async (root) => {
+						await self.tx(async (tx) => {
+							const watch: Watch | null = (await tx.get(accounts, { account }))?.watch ?? null;
+							if (watch !== null)
+								tx.update(accounts, { account }, { watch: { ...watch, nextCheckAt: Date.now() } });
+						}, root);
+						await checked(account, root);
+					}, ctx);
+				});
+			};
+
+			/** Listens for new email where a chat waits for it and the service can, and nowhere else. */
+			const listenWhereWatched = async (all: readonly Account[], ctx: Ctx<PiRoamPrincipal>): Promise<void> => {
+				const watched = new Map(
+					all.flatMap(({ account, signIn, watch }) =>
+						watch === null || signIn === "" ? [] : [[signIn, account]],
+					),
+				);
+				for (const [signIn, listener] of listening) if (!watched.has(signIn)) listener.abort();
+				for (const [signIn, account] of watched) {
+					if (listening.has(signIn)) continue;
+					// A sign-in the vault can't give is the check's to tell of.
+					const mailbox = await opened(account, signIn).catch(() => null);
+					if (mailbox === null || mailbox.listen === null) continue;
+					const listener = new AbortController();
+					listening.set(signIn, listener);
+					const tell = (): void => void checkNow(account, ctx).catch(() => {});
+					// Lost, it is taken up again at the next tick, and the checks go on meanwhile.
+					void Effect.runPromiseExit(mailbox.listen(tell), {
+						signal:
+							ctx.abortSignal === undefined
+								? listener.signal
+								: AbortSignal.any([listener.signal, ctx.abortSignal]),
+					}).finally(() => listening.delete(signIn));
+				}
+			};
+
 			self.onLive(async (ctx) => {
 				while (ctx.abortSignal?.aborted !== true) {
 					await runtime.value.host.root(async (root) => {
 						const all = await self.tx(async (tx) => {
-							const ids: AccountId[] = [];
-							for await (const { account } of tx.rows(accounts, query(Accounts))) ids.push(account);
-							return ids;
+							const found: Account[] = [];
+							for await (const account of tx.rows(accounts, query(Accounts))) found.push(account);
+							return found;
 						}, root);
-						for (const account of all)
-							await check(account, root).catch((error: unknown) => {
-								if (root.abortSignal?.aborted !== true) reportError(`mail: a check of ${account}`, error, root);
-							});
+						await listenWhereWatched(all, ctx);
+						for (const { account } of all) await checkInTurn(account, () => checked(account, root));
 					}, ctx);
 					await sleep(minuteMs() / 2, ctx);
 				}
@@ -377,7 +426,7 @@ export function serveAccounts(host: FacetHost<PiRoamPrincipal>): void {
 					return { ...withTime(found), text: found.text.slice(0, TEXT_MAX), cut: found.text.length > TEXT_MAX };
 				},
 				sort: async ({ account, asked: { email, label = null, markRead = false } }, ctx) => {
-					const sorted = await inTurn(account, () =>
+					const sorted = await sortInTurn(account, () =>
 						inMailbox(
 							account,
 							({ labels, mayChange }) => sortEmail({ id: email, label, markRead }, { labels, mayChange }),
@@ -444,6 +493,20 @@ const vaultProblem = (error: unknown): MailProblem =>
 	valueUnavailable(error)
 		? new SignInEnded({ reason: "Roam lost the saved sign-in." })
 		: new MailUnavailable({ reason: "Roam's vault can't be read just now." });
+
+/** Runs the works of one account one after the other, each once those before it are over. */
+function turns(): <A>(account: AccountId, work: () => Promise<A>) => Promise<A> {
+	const last = new Map<AccountId, Promise<unknown>>();
+	return (account, work) => {
+		const turn = (last.get(account) ?? Promise.resolve()).then(work, work);
+		last.set(account, turn);
+		const over = (): void => {
+			if (last.get(account) === turn) last.delete(account);
+		};
+		turn.then(over, over);
+		return turn;
+	};
+}
 
 const viewOf = ({ signIn, labels, mayChange, session, watch, undelivered }: Account): AccountFacts => ({
 	signedIn: signIn !== "",

@@ -23,8 +23,8 @@ export function realBridge(told: string): MadeUpProton {
 		signIn: { host: "127.0.0.1", port: Number(port), certificate: undefined, user, password },
 		arrives: async (email) => {
 			await ask(`/mail${email.spam === true ? "?spam" : ""}`, rawOf(email));
-			// Bridge asks Proton for news about every twenty seconds.
-			await setTimeout(25_000);
+			// Bridge asks Proton for news every twenty to forty seconds.
+			await setTimeout(42_000);
 		},
 		emails,
 		unreachable: async (is) => {

@@ -13,7 +13,7 @@ import {
 	within,
 } from "@earendil-works/pi-roam/v1/testing";
 import type { AccountId, AccountView } from "../contract.ts";
-import { bridgeStandIn, type MadeUpProton } from "./bridge-stand-in.ts";
+import { bridgeStandIn } from "./bridge-stand-in.ts";
 import { GmailStandIn, LABELS } from "./gmail-stand-in.ts";
 import {
 	agentsAnswer,
@@ -198,7 +198,7 @@ describe("a watched mailbox", () => {
 });
 
 describe("a second mailbox, in Proton Mail", () => {
-	let proton: MadeUpProton;
+	let proton: Awaited<ReturnType<typeof bridgeStandIn>>;
 	beforeEach(async () => {
 		proton = await bridgeStandIn();
 		process.env.MAIL_BRIDGE_PORT = String(proton.signIn.port);
@@ -269,6 +269,47 @@ describe("a second mailbox, in Proton Mail", () => {
 		assert.deepEqual(ids, [...new Set(ids)]);
 	});
 
+	describe("and checks that are minutes apart", () => {
+		beforeEach(() => {
+			process.env.MAIL_MINUTE_MS = "4000";
+		});
+
+		it("GIVEN a chat that watches WHEN email arrives THEN it is told at once, also after a lost connection, and once", async () => {
+			const at = { place: world.pi, account: await newAccount(world, world.pi, "Proton") };
+			await signInToProton(world, at, proton.signIn);
+			await agentsAnswer(world, [
+				toolCall("watch", { account: at.account }),
+				"I watch it.",
+				...Array(8).fill("Told."),
+			]);
+			const chat = await newChat(world, "Mail");
+			await say(world, chat, "Watch my mail");
+			await becomes(() => proton.listeners() === 1);
+
+			const start = Date.now();
+			await proton.arrives({ subject: "First" });
+			assert.match((await toldIn(world, chat, 1))[0] ?? "", /Their ids: \d+\.made-up-proton-id-1==/);
+			assert.ok(Date.now() - start < 3000, "long before the next check");
+
+			proton.breakConnections();
+			await becomes(() => proton.listeners() === 0);
+			await proton.arrives({ subject: "While nobody listened" });
+			await becomes(() => proton.listeners() === 1);
+			assert.equal((await toldIn(world, chat, 2)).length, 2);
+
+			await Promise.all(Array.from({ length: 5 }, (_, n) => proton.arrives({ subject: `One of many ${n}` })));
+			const idsTold = async () =>
+				(await toldIn(world, chat, 3)).flatMap((text) => text.match(/\d+\.made-up-proton-id-\d+==/g) ?? []);
+			while ((await idsTold()).length < 7) await wait(50);
+			await wait(500);
+			assert.equal((await idsTold()).length, 7, "each once");
+			assert.equal(new Set(await idsTold()).size, 7);
+
+			await atSettings(world, at, (edit, ctx) => edit.unwatch({}, ctx));
+			await becomes(() => proton.listeners() === 0);
+		});
+	});
+
 	it("GIVEN a wrong password WHEN a person connects it THEN it says so, and nothing is kept", async () => {
 		const at = { place: world.pi, account: await newAccount(world, world.pi, "Proton") };
 		const { failure } = await signInToProton(world, at, { ...proton.signIn, password: "another" });
@@ -293,6 +334,10 @@ const watching = async (answers: readonly string[]): Promise<{ readonly chat: Se
 	const chat = await newChat(world, "Mail");
 	await say(world, chat, "Watch my mail");
 	return { chat, at };
+};
+
+const becomes = async (isSo: () => boolean): Promise<void> => {
+	while (!isSo()) await wait(20);
 };
 
 const viewOf = (at: At, test: (view: AccountView) => boolean): Promise<AccountView> =>

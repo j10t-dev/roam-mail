@@ -39,6 +39,8 @@ export type ImapServer = {
 /** How long a command may take. Bridge tries for most of a minute before it says that Proton doesn't answer. */
 const COMMAND_MS = 120_000;
 const CONNECT_MS = 10_000;
+/** How long it listens before it asks anew: servers may hang up after half an hour, and a dead line shows only then. */
+const LISTEN_MS = 10 * 60_000;
 
 export class ImapConnection {
 	readonly certificate: string;
@@ -78,6 +80,43 @@ export class ImapConnection {
 		);
 		this.#last = answer;
 		return answer;
+	}
+
+	/**
+	 * Listens to the folder that is open: calls `tell` once the server listens with it, and at each word of something
+	 * new. Ends only by failing. The connection can do nothing else meanwhile.
+	 */
+	async listen(tell: () => void): Promise<never> {
+		let next = this.#answers.next();
+		// The server says something new, or nothing for a while.
+		const hears = async (ms: number): Promise<Line | undefined> => {
+			const line = await within(ms, next).catch((error: unknown) => {
+				if (error instanceof ImapSlow) return undefined;
+				throw error;
+			});
+			if (line !== undefined) next = this.#answers.next();
+			return line;
+		};
+		let hasTold = false;
+		for (;;) {
+			const tag = `a${++this.#count}`;
+			this.#socket.write(`${tag} IDLE\r\n`);
+			const until = Date.now() + LISTEN_MS;
+			for (;;) {
+				const line = await hears(Math.max(until - Date.now(), 0));
+				if (line === undefined) break;
+				if (line.startsWith(tag)) throw new ImapRefused(line.toString());
+				if ((line.isContinuation && !hasTold) || line.values().includes("EXISTS")) tell();
+				hasTold ||= line.isContinuation;
+			}
+			this.#socket.write("DONE\r\n");
+			for (;;) {
+				const line = await hears(CONNECT_MS);
+				if (line === undefined) throw new ImapLost("the mail server stopped answering");
+				if (line.startsWith(tag)) break;
+				if (line.values().includes("EXISTS")) tell();
+			}
+		}
 	}
 
 	close(): void {

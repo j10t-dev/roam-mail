@@ -67,6 +67,10 @@ export async function bridgeStandIn(): Promise<
 	MadeUpProton & {
 		/** Labels go on working; marking as read is refused. */
 		readonly refuseReadMarks: () => void;
+		/** How many programs listen for new email now. */
+		readonly listeners: () => number;
+		/** Every connection breaks; new ones work. */
+		readonly breakConnections: () => void;
 	}
 > {
 	const folder = mkdtempSync(join(tmpdir(), "mail-bridge-"));
@@ -109,6 +113,10 @@ export async function bridgeStandIn(): Promise<
 				unread: !email.seen,
 				in: [...email.in.keys()],
 			})),
+		listeners: () => box.listeners.size,
+		breakConnections: () => {
+			for (const socket of sockets) socket.destroy();
+		},
 		refuseReadMarks: () => {
 			box.refusesReadMarks = true;
 		},
@@ -129,6 +137,8 @@ export async function bridgeStandIn(): Promise<
 class Box {
 	readonly emails: Stored[] = [];
 	readonly labels = [...LABELS];
+	/** Tells each program that listens that its folder changed. */
+	readonly listeners = new Set<() => void>();
 	signedIn = true;
 	unreachable = false;
 	refusesReadMarks = false;
@@ -142,6 +152,7 @@ class Box {
 			[email.spam === true ? "Spam" : "INBOX", ++this.#uid],
 		]);
 		this.emails.push({ id, raw, receivedAt: email.receivedAt ?? Date.now(), seen: false, in: folders });
+		for (const tell of this.listeners) tell();
 	}
 
 	put(email: Stored, folder: string): void {
@@ -168,6 +179,8 @@ class Talk {
 	/** How long the block is that was announced; undefined between blocks. */
 	#block: number | undefined;
 	#folder = "";
+	#listensAs = "";
+	readonly #tell = (): void => this.#say(`${this.#emails().length} EXISTS`);
 	#mayChange = false;
 
 	constructor(socket: TLSSocket, box: Box) {
@@ -200,6 +213,18 @@ class Talk {
 			return true;
 		}
 		const [tag = "", first = "", ...rest] = this.#words.splice(0);
+		if (first === "IDLE") {
+			this.#listensAs = tag;
+			this.#box.listeners.add(this.#tell);
+			this.#socket.on("close", () => this.#box.listeners.delete(this.#tell));
+			this.#socket.write("+ idling\r\n");
+			return true;
+		}
+		if (tag === "DONE") {
+			this.#box.listeners.delete(this.#tell);
+			this.#socket.write(`${this.#listensAs} OK IDLE\r\n`);
+			return true;
+		}
 		const command = first === "UID" ? `UID ${rest.shift()}` : first;
 		this.#socket.write(`${tag} ${this.#answer(command, rest)}\r\n`);
 		return true;

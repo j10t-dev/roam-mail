@@ -8,9 +8,9 @@ import { MailAccounts } from "./accounts.server.ts";
 import { ACCOUNT_FLOW, type AccountId, GMAIL, PROTON } from "./contract.ts";
 import { layerGmail } from "./gmail.ts";
 import { type GmailSignIn, gmailAuth, signInToGmail } from "./gmail-sign-in.ts";
-import type { Mailbox, MailProblem } from "./mailbox.ts";
+import type { Listen, Mailbox, MailProblem } from "./mailbox.ts";
 import { messages } from "./messages.ts";
-import { layerProton } from "./proton.ts";
+import { layerProton, listenProton } from "./proton.ts";
 import { type ProtonSignIn, signInToProton } from "./proton-sign-in.ts";
 
 /** A sign-in as the vault keeps it. */
@@ -41,21 +41,28 @@ export const keptSignIn = (secrets: Reference<typeof Secrets>, at: KeptAt, conte
 	// Cast: what this plugin stored under the token.
 	withSecret(secrets, at, (bytes) => JSON.parse(new TextDecoder().decode(bytes)) as MailSignIn, context);
 
-/** The mailbox a kept sign-in opens. One at a time for an account: it renews the sign-in in the vault. */
+/** What a kept sign-in opens: the mailbox, and a way to wait for new email if its service has one. */
+export type OpenMailbox = {
+	readonly layer: Layer.Layer<Mailbox, MailProblem>;
+	readonly listen: Listen | null;
+};
+
+/** Opens a kept sign-in. One at a time for an account: it renews the sign-in in the vault. */
 export async function keptMailbox(
 	secrets: Reference<typeof Secrets>,
 	at: KeptAt,
 	context: Context,
-): Promise<Layer.Layer<Mailbox, MailProblem>> {
+): Promise<OpenMailbox> {
 	const signIn = await keptSignIn(secrets, at, context);
 	switch (signIn.service) {
-		case GMAIL:
-			return layerGmail(
-				gmailAuth(signIn, async (renewed) => {
-					await secrets.replace({ ...at, value: new TextEncoder().encode(JSON.stringify(renewed)) }, context);
-				}),
-			);
+		case GMAIL: {
+			const auth = gmailAuth(signIn, async (renewed) => {
+				await secrets.replace({ ...at, value: new TextEncoder().encode(JSON.stringify(renewed)) }, context);
+			});
+			// Google's server for agents has no word for new email.
+			return { layer: layerGmail(auth), listen: null };
+		}
 		case PROTON:
-			return layerProton(signIn);
+			return { layer: layerProton(signIn), listen: listenProton(signIn) };
 	}
 }

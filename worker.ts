@@ -155,8 +155,8 @@ const watch = () =>
 	defineTool({
 		name: "watch",
 		description:
-			"Wakes you in this session for each email that arrives in the inbox from now on, within about five minutes and " +
-			"once; the message names their ids. No model runs until then. One session per account.",
+			"Wakes you in this session for each email that arrives in the inbox from now on, once: within about forty " +
+			"seconds in Proton Mail and five minutes in Gmail. The message names their ids. No model runs until then. One session per account.",
 		parameters: One,
 		structuredOutputSchema: obj({}),
 		scope: "main",

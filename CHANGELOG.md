@@ -1,3 +1,9 @@
+## [0.3.0]
+
+### Added
+
+- New email in Proton Mail is told as soon as Bridge has it.
+
 ## [0.2.0]
 
 ### Added

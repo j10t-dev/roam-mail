@@ -23,6 +23,7 @@ import {
 	type EmailSummary,
 	type Found,
 	type Inbox,
+	type Listen,
 	Mailbox,
 	type MailProblem,
 	MailRefused,
@@ -63,6 +64,20 @@ export const layerProton = (signIn: BridgeSignIn): Layer.Layer<Mailbox, MailProb
 			}),
 		),
 	);
+
+/** Bridge says when something new is in the inbox; it asks Proton itself every twenty to forty seconds. */
+export const listenProton =
+	(signIn: BridgeSignIn): Listen =>
+	(tell) =>
+		Effect.acquireUseRelease(
+			attempt(async () => openBridge(signIn)),
+			(connection) =>
+				attempt(async () => {
+					await connection.command("EXAMINE", ["EXAMINE", INBOX]);
+					return connection.listen(tell);
+				}),
+			(connection) => Effect.sync(() => connection.close()),
+		);
 
 /** Connects and signs in to Bridge; the connection knows the certificate Bridge showed. */
 export async function openBridge(signIn: BridgeSignIn): Promise<ImapConnection> {

@@ -49,7 +49,7 @@ A new account is a trial: agents read the mailbox and say what they would do, an
 
 After each change the plugin reads the email again, and the agent is told what is so, not what it asked for.
 
-**New email.** Ask an agent to watch the mailbox, and its chat is told of new email. The mailbox is checked every five minutes by code. Each email in the inbox is told once, to one chat, also after a restart or when Roam was off. What arrived before the watch began isn't told. If the mailbox can't be checked, the chat hears of it: at once when you have to sign in again, after an hour for anything else.
+**New email.** Ask an agent to watch the mailbox, and its chat is told of new email. Email in Proton Mail is told within about forty seconds: the plugin listens to Bridge, which asks Proton every twenty to forty seconds. Gmail is checked every five minutes, because Google's server for agents has no alert for new email; Proton Mail is too, in case a connection was lost. Each email in the inbox is told once, to one chat, also after a restart or when Roam was off. What arrived before the watch began isn't told. If the mailbox can't be checked, the chat hears of it: at once when you have to sign in again, after an hour for anything else.
 
 ## Limits
 

@@ -3,9 +3,10 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
 import * as Effect from "effect/Effect";
 import { Mailbox, type MailProblem } from "../mailbox.ts";
-import { layerProton } from "../proton.ts";
+import { layerProton, listenProton } from "../proton.ts";
 import { type Sorted, type SortRequest, sortEmail } from "../sort-email.ts";
 import { bridgeStandIn, LABELS, type MadeUpProton } from "./bridge-stand-in.ts";
 import { realBridge } from "./real-bridge.ts";
@@ -151,6 +152,30 @@ describe("a draft in Proton Mail", () => {
 	});
 });
 
+describe("waiting for new email in Proton Mail", () => {
+	it(
+		"GIVEN someone who listens WHEN an email arrives THEN they are told, and go on listening",
+		{ timeout: 90_000 },
+		async () => {
+			const told: number[] = [];
+			const ending = new AbortController();
+			const listening = Effect.runPromiseExit(
+				listenProton(proton.signIn)(() => {
+					told.push(Date.now());
+				}),
+				{ signal: ending.signal },
+			);
+			while (told.length < 1) await wait(20);
+			const sent = Date.now();
+			void proton.arrives({ subject: "Ping" });
+			while (told.length < 2) await wait(20);
+			console.log(`told ${told[1]! - sent} ms after Proton had it`);
+			ending.abort();
+			assert.equal((await listening)._tag, "Failure");
+		},
+	);
+});
+
 describe("when Proton Mail fails", () => {
 	it(
 		"GIVEN Proton out of reach WHEN an email is sorted THEN it isn't reported as done",
@@ -225,7 +250,8 @@ const problemOf = (using: (mailbox: Mailbox["Service"]) => Effect.Effect<unknown
 const search = (query: string) => use((mailbox) => mailbox.search({ query, page: null }));
 
 const read = async (subject: string) => {
-	const [found] = (await search(`subject:"${subject}"`)).emails;
+	// An answer drafted to it has its words too.
+	const found = (await search(`subject:"${subject}"`)).emails.find((email) => email.subject === subject);
 	assert.ok(found, `${subject} is found`);
 	return use((mailbox) => mailbox.read(found.id));
 };

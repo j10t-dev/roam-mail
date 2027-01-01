@@ -69,6 +69,12 @@ export type Draft = {
 	readonly answers: string | null;
 };
 
+/**
+ * Waits for new email: calls `tell` once it listens and then each time the inbox may hold something new. It goes on
+ * until it is interrupted or the connection is lost.
+ */
+export type Listen = (tell: () => void) => Effect.Effect<never, MailProblem>;
+
 /** One person's mailbox. It can't send, archive, delete or make labels: there is no call for it. */
 export class Mailbox extends Context.Service<
 	Mailbox,
