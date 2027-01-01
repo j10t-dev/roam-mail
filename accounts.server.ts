@@ -3,14 +3,15 @@
 import { bool, method, nul, obj, opt, PersonId, queries, SessionId, str, union } from "@earendil-works/pi-roam/v1";
 import { AttemptId } from "@earendil-works/pi-roam/v1/auth";
 import {
+	AccountFacts,
 	AccountId,
-	AccountView,
 	DraftAnswer,
 	DraftRequest,
 	Email,
 	LabelNames,
 	SearchAnswer,
 	SearchRequest,
+	Service,
 	SortAnswer,
 	SortRequest,
 } from "./contract.ts";
@@ -26,10 +27,12 @@ const Client = union([obj({ id: str(), secret: str() }), nul()]);
  * layer admits whoever calls an account's methods.
  */
 export const MailAccounts = mailPlugin.local("accounts", {
-	version: 1,
+	version: 2,
 	params: {},
 	members: {
-		view: queries(AccountView, { one: One }),
+		view: queries(AccountFacts, { one: One }),
+		/** The mail service of an account; none for one that signed in before there was a choice: Gmail. */
+		service: queries(Service, { one: One }),
 		make: method(One, nul()),
 		clear: method(One, nul()),
 		/** The client it signed in with, to sign in again; null without one, or when the vault lost it. */

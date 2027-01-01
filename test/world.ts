@@ -104,10 +104,10 @@ export const newChat = ({ t, owner, pi }: World, name: string): Promise<SessionI
 export const placeOf = (session: SessionId): WorkspaceId => session as unknown as WorkspaceId;
 
 /** An account the owner makes in `place`, without a mailbox. */
-export const newAccount = (world: World, place: WorkspaceId): Promise<AccountId> =>
+export const newAccount = (world: World, place: WorkspaceId, name = "Gmail"): Promise<AccountId> =>
 	asOwner(world, async (ctx) => {
 		const at = withTicks(await ctx.get(Workspace, { workspace: place }), "make")!;
-		const { thing } = await at.makeThing({ kind: AccountKind.name, name: "Gmail", input: {} }, ctx);
+		const { thing } = await at.makeThing({ kind: AccountKind.name, name, input: {} }, ctx);
 		return thing as string as AccountId;
 	});
 
@@ -158,6 +158,40 @@ export const signIn = (
 				ctx,
 			);
 		}
+	});
+
+/** The owner gives Proton Mail's account what Bridge shows them. */
+export const signInToProton = (
+	world: World,
+	at: { readonly place: WorkspaceId; readonly account: AccountId },
+	{ user, password }: { readonly user: string; readonly password: string },
+): Promise<{ readonly failure: string | null }> =>
+	atSettings(world, at, async (edit, ctx) => {
+		const page = await ctx.get(CredentialSignIn, {});
+		const attempt = await edit.startSignIn({ method: "proton" }, ctx);
+		for (const [type, value] of [
+			["text", user],
+			["secret", password],
+		] as const) {
+			const now = (await until(
+				page.attempt,
+				(state) => state?.attempt === attempt && state.status === "working" && state.prompt?.type === type,
+				within("Bridge's question", ctx),
+			))!;
+			await page.answer(
+				{ prompt: now.status === "working" ? now.prompt!.prompt : (undefined as never), value },
+				ctx,
+			);
+		}
+		const ended = (await until(
+			page.attempt,
+			(state) => state?.attempt === attempt && state.status !== "working",
+			within("the end of the sign-in", ctx),
+		))!;
+		if (ended.status === "ended")
+			return { failure: ended.failure.said.kind === "theirs" ? ended.failure.said.text : ended.failure.said.key };
+		await edit.signIn({ attempt }, ctx);
+		return { failure: null };
 	});
 
 /** The owner says `text` in a chat; answers what the chat holds once its agent is done. */

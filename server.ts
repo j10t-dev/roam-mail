@@ -13,13 +13,13 @@ import { CredentialFlows, CredentialSignIns } from "@earendil-works/pi-roam/v1/s
 import { SessionRemoved } from "@earendil-works/pi-roam/v1/server/sessions";
 import { MailAccounts } from "./accounts.server.ts";
 import { serveAccounts } from "./accounts.ts";
-import { ACCOUNT_FLOW, AccountKind, type AccountView } from "./contract.ts";
-import { gmailSignInFlow } from "./gmail-sign-in.ts";
+import { ACCOUNT_FLOW, type AccountFacts, AccountKind, GMAIL } from "./contract.ts";
 import { mailPlugin } from "./plugin.ts";
+import { mailSignInFlow } from "./sign-ins.ts";
 
 export default defineFacet((host, self) => {
 	serveAccounts(host);
-	self.contribute(CredentialFlows, [gmailSignInFlow]);
+	self.contribute(CredentialFlows, [mailSignInFlow]);
 	contribute(host, mailPlugin.id("forget"), (part) => {
 		const accounts = part.get(MailAccounts, {});
 		part.contribute(SessionRemoved, async (session, ctx) => {
@@ -30,8 +30,13 @@ export default defineFacet((host, self) => {
 		implement: ({ thing, caller, self }) => {
 			const accounts = self.get(MailAccounts, {});
 			const stored = self.liveQuery(accounts.view.one, { account: thing }, { first: 1 });
+			const service = self.liveQuery(accounts.service.one, { account: thing }, { first: 1 });
 			return {
-				view: () => self.derive([stored], ([{ rows }]) => rows[0] ?? DELETED),
+				view: () =>
+					self.derive([stored, service], ([{ rows }, kept]) => {
+						const [view = DELETED] = rows;
+						return { ...view, service: view.signedIn ? (kept.rows[0] ?? GMAIL) : null };
+					}),
 				search: (asked, ctx) => accounts.search({ account: thing, asked }, ctx),
 				readEmail: ({ email }, ctx) => accounts.readEmail({ account: thing, email }, ctx),
 				sort: (asked, ctx) => accounts.sort({ account: thing, asked }, ctx),
@@ -54,6 +59,8 @@ export default defineFacet((host, self) => {
 				signOut: (_args, ctx) => accounts.signOut({ account: thing }, ctx),
 			};
 		},
+		// A page from before accounts had a service.
+		accepts: { 1: { state: { view: ({ service: _, ...view }) => view } } },
 		making: async ({ thing }, ctx) => {
 			await (await ctx.get(MailAccounts, {})).make({ account: thing }, ctx);
 		},
@@ -65,7 +72,7 @@ export default defineFacet((host, self) => {
 });
 
 /** What an account shows between its row's end and its own. */
-const DELETED: AccountView = { signedIn: false, labels: [], mayChange: false, watching: null };
+const DELETED: AccountFacts = { signedIn: false, labels: [], mayChange: false, watching: null };
 
 function chatOf(caller: Caller): SessionId {
 	if (caller.kind !== "agent") throw forbidden("mail: only an agent asks for its own chat to be told of new email");

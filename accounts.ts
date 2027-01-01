@@ -29,14 +29,22 @@ import { saveSignInCredential } from "@earendil-works/pi-roam/v1/server/auth";
 import { Secrets, valueUnavailable } from "@earendil-works/pi-roam/v1/server/secrets";
 import { SAID_MAX, SessionControl } from "@earendil-works/pi-roam/v1/sessions";
 import * as Effect from "effect/Effect";
+import type * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import { MailAccounts } from "./accounts.server.ts";
-import { ACCOUNT_FLOW, AccountId, type AccountView, LabelNames, StoredWatch } from "./contract.ts";
-import { type GmailAuth, layerGmail } from "./gmail.ts";
-import { type GmailSignIn, gmailAuth, keptSignIn } from "./gmail-sign-in.ts";
+import {
+	ACCOUNT_FLOW,
+	type AccountFacts,
+	AccountId,
+	type AccountView,
+	GMAIL,
+	LabelNames,
+	StoredWatch,
+} from "./contract.ts";
 import { type EmailSummary, Mailbox, type MailProblem, MailUnavailable, SignInEnded } from "./mailbox.ts";
 import { messages } from "./messages.ts";
 import { mailPlugin } from "./plugin.ts";
+import { keptMailbox, keptSignIn, type MailSignIn } from "./sign-ins.ts";
 import { sortEmail } from "./sort-email.ts";
 import { afterInbox, afterProblem, lookFrom, minuteMs, startedAt, type Watch, wakeText } from "./watch.ts";
 
@@ -66,6 +74,13 @@ type Account = {
 	readonly undelivered: string;
 };
 
+/** The mail service each account signed in to. A table of its own: the first version's stays as it was. */
+const Services = mailPlugin.table("services", {
+	version: 1,
+	columns: { account: AccountId, service: str() },
+	key: ["account"],
+});
+
 /** The emails a chat was told of: none is told twice. */
 const ToldEmails = mailPlugin.table("told-emails", {
 	version: 1,
@@ -83,10 +98,11 @@ export function serveAccounts(host: FacetHost<PiRoamPrincipal>): void {
 		(_params, self) => {
 			const accounts = self.table(Accounts);
 			const toldEmails = self.table(ToldEmails);
+			const services = self.table(Services);
 			const secrets = self.get(Secrets, {});
 			const runtime = self.registry(ServerRuntime);
-			/** What sends each sign-in, by what the vault calls it: one for all its users, so they renew it in turn. */
-			const auths = new Map<string, Promise<GmailAuth>>();
+			/** The mailbox of each sign-in, by what the vault calls it: one for all its users, so they renew it in turn. */
+			const mailboxes = new Map<string, Promise<Layer.Layer<Mailbox, MailProblem>>>();
 			/** The last sort of each account: the next waits for it. */
 			const sorts = new Map<AccountId, Promise<unknown>>();
 			/** The context for work no call carries, once this store is live. */
@@ -103,7 +119,7 @@ export function serveAccounts(host: FacetHost<PiRoamPrincipal>): void {
 			const keepOnly = async (account: AccountId, token: string, ctx: Ctx<PiRoamPrincipal>): Promise<void> => {
 				const before = (await read(account, ctx))?.signIn ?? "";
 				await update(account, { signIn: token }, ctx);
-				auths.delete(before);
+				mailboxes.delete(before);
 				await secrets.keepOnly({ thing: account, tokens: token === "" ? [] : [token] }, ctx);
 			};
 			const update = (account: AccountId, set: Partial<Account>, ctx: Ctx<PiRoamPrincipal>): Promise<void> =>
@@ -116,16 +132,16 @@ export function serveAccounts(host: FacetHost<PiRoamPrincipal>): void {
 				ctx: Ctx<PiRoamPrincipal>,
 			): Promise<Result.Result<A, MailProblem>> => {
 				const context = await live;
-				const opening = auths.get(signIn) ?? gmailAuth(secrets, { thing: account, token: signIn }, context);
-				auths.set(signIn, opening);
-				let auth: GmailAuth;
+				const opening = mailboxes.get(signIn) ?? keptMailbox(secrets, { thing: account, token: signIn }, context);
+				mailboxes.set(signIn, opening);
+				let mailbox: Layer.Layer<Mailbox, MailProblem>;
 				try {
-					auth = await opening;
+					mailbox = await opening;
 				} catch (error) {
-					auths.delete(signIn);
+					mailboxes.delete(signIn);
 					return Result.fail(vaultProblem(error));
 				}
-				return Effect.runPromise(work.pipe(Effect.provide(layerGmail(auth)), Effect.result), {
+				return Effect.runPromise(work.pipe(Effect.provide(mailbox), Effect.result), {
 					signal: ctx.abortSignal,
 				});
 			};
@@ -265,6 +281,12 @@ export function serveAccounts(host: FacetHost<PiRoamPrincipal>): void {
 					{ map: viewOf },
 					{ one: ({ account }) => query(Accounts).where((row) => eq(row.account, account)) },
 				),
+				service: self.queries(
+					services,
+					// Cast: written from a sign-in's own service.
+					{ map: ({ service }) => service as AccountView["service"] & string },
+					{ one: ({ account }) => query(Services).where((row) => eq(row.account, account)) },
+				),
 				make: ({ account }, ctx) =>
 					self.tx((tx) => {
 						tx.put(accounts, {
@@ -281,6 +303,7 @@ export function serveAccounts(host: FacetHost<PiRoamPrincipal>): void {
 				clear: ({ account }, ctx) =>
 					self.tx((tx) => {
 						tx.delete(accounts, { account });
+						tx.delete(services, { account });
 						tx.deleteWhere(toldEmails, (row) => eq(row.account, account));
 						return null;
 					}, ctx),
@@ -288,19 +311,21 @@ export function serveAccounts(host: FacetHost<PiRoamPrincipal>): void {
 					const signIn = (await read(account, ctx))?.signIn ?? "";
 					if (signIn === "") return null;
 					try {
-						return (await keptSignIn(secrets, { thing: account, token: signIn }, ctx)).client;
+						const kept = await keptSignIn(secrets, { thing: account, token: signIn }, ctx);
+						return kept.service === GMAIL ? kept.client : null;
 					} catch (error) {
 						if (valueUnavailable(error)) return null;
 						throw error;
 					}
 				},
 				keepSignIn: async ({ account, person, attempt: finished }, ctx) => {
-					const { token } = await saveSignInCredential(
+					const { token, metadata: service } = await saveSignInCredential(
 						{ person, attempt: finished, flow: ACCOUNT_FLOW, thing: account, binding: "thing" },
 						// Cast: only this plugin's flow makes it.
-						(credential) => ({ value: credential as GmailSignIn, metadata: null }),
+						(credential) => ({ value: credential as MailSignIn, metadata: (credential as MailSignIn).service }),
 						ctx,
 					);
+					await self.tx((tx) => tx.put(services, { account, service }), ctx);
 					await keepOnly(account, token, ctx);
 					// The watch goes on, and looks at once.
 					await self.tx(async (tx) => {
@@ -419,7 +444,7 @@ const vaultProblem = (error: unknown): MailProblem =>
 		? new SignInEnded({ reason: "Roam lost the saved sign-in." })
 		: new MailUnavailable({ reason: "Roam's vault can't be read just now." });
 
-const viewOf = ({ signIn, labels, mayChange, session, watch, undelivered }: Account): AccountView => ({
+const viewOf = ({ signIn, labels, mayChange, session, watch, undelivered }: Account): AccountFacts => ({
 	signedIn: signIn !== "",
 	labels,
 	mayChange,

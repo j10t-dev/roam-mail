@@ -38,6 +38,7 @@ import {
 	SearchText,
 	SortAnswer,
 } from "./contract.ts";
+import { SEARCH_WORDS } from "./search-words.ts";
 
 export default defineFacet((_host, self) => {
 	thingTools(self, AccountKind, {
@@ -59,7 +60,7 @@ const accounts = (here: SessionObjects["here"]) =>
 	defineTool({
 		name: "accounts",
 		description:
-			"Answers the mail accounts you may use: each one's id as `account`, whether it has a mailbox (`signedIn`), the labels " +
+			"Answers the mail accounts you may use: each one's id as `account`, whether it has a mailbox (`signedIn`) and at which `service`, the labels " +
 			"you may give, whether you may change emails (`mayChange`; false is a trial) and which session is told of new email.",
 		parameters: obj({}),
 		structuredOutputSchema: obj({ accounts: arr(obj({ account: AccountId, name: str(), state: AccountView })) }),
@@ -93,7 +94,11 @@ const search = () =>
 			"`heldBack` is how many conversations the mail service hides as suspicious, and it may hide more without saying so.",
 		parameters: obj({
 			account: Account,
-			query: described(SearchText, 'A search as typed in Gmail, like "in:inbox is:unread newer_than:1d".'),
+			query: described(
+				SearchText,
+				`In Gmail (\`service\` in the answer of \`accounts\`) a search as typed there, like "in:inbox is:unread newer_than:1d". ` +
+					`In Proton Mail only ${SEARCH_WORDS}.`,
+			),
 			page: opt(described(SearchText, "`next` from the page before.")),
 		}),
 		structuredOutputSchema: SearchAnswer,

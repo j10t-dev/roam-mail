@@ -48,7 +48,7 @@ type View = Props["held"]["data"]["view"];
 type Edit = Props["held"]["can"]["edit"];
 type PartProps = { readonly view: View; readonly edit: Edit };
 
-function MailboxPart({ thing, view: { signedIn }, edit }: PartProps & { readonly thing: Props["thing"] }) {
+function MailboxPart({ thing, view: { signedIn, service }, edit }: PartProps & { readonly thing: Props["thing"] }) {
 	const { t } = useMessages(messages);
 	const action = useAction(edit);
 	const forThing = useMemo(
@@ -70,6 +70,8 @@ function MailboxPart({ thing, view: { signedIn }, edit }: PartProps & { readonly
 						forThing={forThing}
 						Icon={KeyIcon}
 						label={signedIn ? t("signInAgain") : t("signIn")}
+						// Someone who signs in again stays with their mail service.
+						methods={service === null ? undefined : [service]}
 						name="Google"
 						onDone={(attempt) => void action.run((ctx) => edit.signIn({ attempt }, ctx))}
 						press="row"

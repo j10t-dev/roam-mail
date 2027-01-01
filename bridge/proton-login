@@ -1,0 +1,18 @@
+#!/bin/bash
+# Signs in to Proton Mail Bridge: you type your Proton password into Proton's own program, here in the terminal.
+# Nothing you type is kept by this script. Run it as root: sudo proton-login
+set -euo pipefail
+cat <<'TEXT'
+
+  This opens Proton Mail Bridge, Proton's own program. When >>> appears:
+
+    login     then your Proton address, password and two-factor code
+    info      shows the username and password for Roam. Copy both into the
+              mail account's page in Roam: these are Bridge's own, not Proton's
+    exit      when you have copied them
+
+TEXT
+systemctl stop proton-bridge
+trap 'systemctl start proton-bridge; echo "Proton Mail Bridge runs again in the background."' EXIT
+runuser -u proton-bridge -- env -i HOME=/var/lib/proton-bridge PATH=/usr/bin:/bin LANG=C.UTF-8 TERM="${TERM:-xterm}" \
+	sh -c 'cd && exec /usr/local/lib/proton-bridge/bridge --cli 2>>bridge-cli.log'

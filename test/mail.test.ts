@@ -13,6 +13,7 @@ import {
 	within,
 } from "@earendil-works/pi-roam/v1/testing";
 import type { AccountId, AccountView } from "../contract.ts";
+import { bridgeStandIn, type MadeUpProton } from "./bridge-stand-in.ts";
 import { GmailStandIn, LABELS } from "./gmail-stand-in.ts";
 import {
 	agentsAnswer,
@@ -24,6 +25,7 @@ import {
 	placeOf,
 	say,
 	signIn,
+	signInToProton,
 	toldIn,
 	toolCall,
 	vaultReady,
@@ -84,7 +86,7 @@ describe("an agent with a mailbox", () => {
 		const at = await connected();
 		await agentsAnswer(world, [toolCall("accounts", {}), "One."]);
 		const said = (await say(world, await newChat(world, "Mail"), "Which accounts?")).replaceAll("\\", "");
-		const state = { signedIn: true, labels: LABELS, mayChange: false, watching: null };
+		const state = { signedIn: true, labels: LABELS, mayChange: false, watching: null, service: "gmail" };
 		assert.ok(said.includes(JSON.stringify({ accounts: [{ account: at.account, name: "Gmail", state }] })), said);
 	});
 
@@ -192,6 +194,66 @@ describe("a watched mailbox", () => {
 		google.arrives({ id: "late" });
 		await wait(A_WHILE);
 		assert.deepEqual(await toldIn(world, chat, 0), []);
+	});
+});
+
+describe("a second mailbox, in Proton Mail", () => {
+	let proton: MadeUpProton;
+	beforeEach(async () => {
+		proton = await bridgeStandIn();
+		process.env.MAIL_BRIDGE_PORT = String(proton.signIn.port);
+	});
+	afterEach(async () => {
+		await proton.close();
+		delete process.env.MAIL_BRIDGE_PORT;
+	});
+
+	it("GIVEN a chat that watches both WHEN email arrives in each THEN it is told of each, and sorts by the same rules", async () => {
+		const gmail = await connected();
+		const at = { place: world.pi, account: await newAccount(world, world.pi, "Proton") };
+		assert.deepEqual(await signInToProton(world, at, proton.signIn), { failure: null });
+		await atSettings(world, at, (edit, ctx) => edit.setLabels({ labels: LABELS }, ctx));
+		assert.deepEqual(
+			[(await viewOf(gmail, () => true)).service, (await viewOf(at, () => true)).service],
+			["gmail", "proton"],
+		);
+
+		const watchBoth = [gmail, at].map(
+			({ account }) => `await tools.j10t__mail__account__watch({ account: "${account}" });`,
+		);
+		const sortFirst =
+			`const a = { account: "${at.account}" }; const { emails: [e] } = await tools.j10t__mail__account__search({ ...a, query: "in:inbox" }); ` +
+			'return await tools.j10t__mail__account__sort({ ...a, email: e.id, label: "Keep", markRead: true });';
+		await agentsAnswer(world, [
+			callAnswer("codemode", { code: watchBoth.join(" ") }),
+			"I watch both.",
+			"Told.",
+			"Told again.",
+			callAnswer("codemode", { code: sortFirst }),
+			"A trial.",
+			callAnswer("codemode", { code: sortFirst }),
+			"Done.",
+		]);
+		const chat = await newChat(world, "Mail");
+		await say(world, chat, "Watch my mail");
+		await proton.arrives({ subject: "Receipt" });
+		assert.match((await toldIn(world, chat, 1))[0] ?? "", /1 new email in mailbox \\"Proton\\".*proton-id-1==/);
+		google.arrives({ id: "first" });
+		assert.match((await toldIn(world, chat, 2))[1] ?? "", /1 new email in mailbox \\"Gmail\\".*Their ids: first/);
+
+		assert.match(await say(world, chat, "Sort it"), /would change/);
+		assert.deepEqual((await proton.emails())[0]?.in, ["All Mail", "INBOX"]);
+		await atSettings(world, at, (edit, ctx) => edit.setMayChange({ mayChange: true }, ctx));
+		assert.match(await say(world, chat, "Sort it now"), /\\"changed\\"/);
+		const [receipt] = await proton.emails();
+		assert.deepEqual(receipt, { subject: "Receipt", unread: false, in: ["All Mail", "INBOX", "Labels/Keep"] });
+	});
+
+	it("GIVEN a wrong password WHEN a person connects it THEN it says so, and nothing is kept", async () => {
+		const at = { place: world.pi, account: await newAccount(world, world.pi, "Proton") };
+		const { failure } = await signInToProton(world, at, { ...proton.signIn, password: "another" });
+		assert.match(failure ?? "", /Bridge doesn't take these/);
+		assert.equal((await viewOf(at, () => true)).signedIn, false);
 	});
 });
 

@@ -30,8 +30,13 @@ import { mailPlugin } from "./plugin.ts";
 export const LabelName = str({ min: 1, max: 225 });
 export const LabelNames = arr(LabelName, { max: 20 });
 
-/** What a person may see of an account: no mail, and nothing of its sign-in but whether there is one. */
-export const AccountView = obj({
+/** Google's mail. */
+export const GMAIL = "gmail";
+/** Proton's mail, through Proton Mail Bridge. */
+export const PROTON = "proton";
+export const Service = oneOf(GMAIL, PROTON);
+
+const ACCOUNT_FACTS = {
 	signedIn: bool(),
 	/** The labels agents may give. */
 	labels: LabelNames,
@@ -47,7 +52,13 @@ export const AccountView = obj({
 		}),
 		nul(),
 	]),
-});
+};
+/** What the store of accounts says of one: all of `AccountView` but its service. */
+export const AccountFacts = obj(ACCOUNT_FACTS);
+export type AccountFacts = Static<typeof AccountFacts>;
+
+/** What a person may see of an account: no mail, and nothing of its sign-in but whether there is one, and where. */
+export const AccountView = obj({ ...ACCOUNT_FACTS, service: union([Service, nul()]) });
 export type AccountView = Static<typeof AccountView>;
 
 export const EmailId = str({ min: 1, max: 200 });
@@ -114,14 +125,11 @@ export const DRAFT_FIELDS = {
 export const DraftRequest = obj(DRAFT_FIELDS);
 export const DraftAnswer = obj({ link: str() });
 
-/**
- * A mail account. Read shows its settings; Use (agents, by being in its place) reads and sorts mail; Edit (people only)
- * signs in and says what agents may do.
- */
-export const AccountKind = mailPlugin.thing("account", {
+/** The first version: every mailbox was Gmail's. */
+const AccountKindV1 = mailPlugin.thing("account", {
 	version: 1,
 	make: { atLeast: editor },
-	state: { view: AccountView },
+	state: { view: AccountFacts },
 	methods: {
 		search: method(SearchRequest, SearchAnswer),
 		readEmail: method(obj({ email: EmailId }), Email),
@@ -154,14 +162,17 @@ export const AccountKind = mailPlugin.thing("account", {
 	},
 });
 
+/**
+ * A mail account. Read shows its settings; Use (agents, by being in its place) reads and sorts mail; Edit (people only)
+ * signs in and says what agents may do.
+ */
+export const AccountKind = AccountKindV1.evolve((e) => e.state("view", AccountView));
+
 export type AccountId = IdOf<typeof AccountKind>;
 export const AccountId = str<AccountId>();
 
 /** The sign-in to an account's mail service. */
 export const ACCOUNT_FLOW = flowOf(AccountKind);
-
-/** The one way to sign in so far. */
-export const GMAIL = "gmail";
 
 // A watch as it is stored (`Watch` in `watch.ts`).
 const News = union([

@@ -1,0 +1,196 @@
+// Proton Mail behind the plugin's mailbox, through a stand-in for Bridge with made-up mail; through the real Bridge
+// with `MAIL_TEST_BRIDGE`, one email after the other in one mailbox.
+
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import * as Effect from "effect/Effect";
+import { Mailbox, type MailProblem } from "../mailbox.ts";
+import { layerProton } from "../proton.ts";
+import { type Sorted, type SortRequest, sortEmail } from "../sort-email.ts";
+import { bridgeStandIn, LABELS, type MadeUpProton } from "./bridge-stand-in.ts";
+import { realBridge } from "./real-bridge.ts";
+
+let proton: MadeUpProton;
+before(async () => {
+	const told = process.env.MAIL_TEST_BRIDGE;
+	proton = told === undefined ? await bridgeStandIn() : realBridge(told);
+});
+after(() => proton.close());
+
+describe("an email in Proton Mail", () => {
+	it("GIVEN a new email WHEN the inbox is read THEN it is listed from its arrival on, and can be read whole", async () => {
+		const start = Date.now();
+		await proton.arrives({ subject: "Lunch", body: "On Friday?" });
+		const { arrivals } = await use((mailbox) => mailbox.inbox(start));
+		assert.equal(arrivals.length, 1);
+		const read = await use((mailbox) => mailbox.read(arrivals[0]!.id));
+		const { id, receivedAt, link, conversation: _, ...email } = read;
+		assert.deepEqual(email, {
+			from: "Ada <ada@example.com>",
+			to: ["me@proton.local"],
+			cc: [],
+			subject: "Lunch",
+			preview: "On Friday?",
+			text: "On Friday?",
+			labels: [],
+			unread: true,
+			inInbox: true,
+			attachments: [],
+		});
+		assert.deepEqual({ id, receivedAt }, arrivals[0]);
+		assert.match(link, /^https:\/\/mail\.proton\.me\/.*Lunch$/);
+		assert.equal((await use((mailbox) => mailbox.inbox(Date.now() + 2000))).arrivals.length, 0);
+		assert.equal((await stored("Lunch")).unread, true, "reading it left it unread");
+	});
+
+	it("GIVEN an email in HTML WHEN it is read THEN its words come without the marks", async () => {
+		await proton.arrives({
+			subject: "Offer",
+			type: "text/html",
+			body: '<style>p{color:red}</style><p>Lamps &amp; more</p><a href="https://example.com/x">Look</a>',
+		});
+		assert.equal((await read("Offer")).text, "Lamps & more\nLook (https://example.com/x)");
+	});
+
+	it("GIVEN an email in Spam WHEN it is searched for or read THEN it isn't shown", async () => {
+		await proton.arrives({ subject: "You won", spam: true });
+		assert.deepEqual((await search("subject:won")).emails, []);
+	});
+});
+
+describe("sorting in Proton Mail", () => {
+	it("GIVEN a new email WHEN it gets a label and is marked read THEN Proton has both, and it stays in the inbox", async () => {
+		await proton.arrives({ subject: "Receipt" });
+		const sorted = await sort({ id: (await read("Receipt")).id, label: "Keep", markRead: true });
+		assert.equal(sorted.outcome, "changed");
+		assert.deepEqual([sorted.email.labels, sorted.email.unread, sorted.email.inInbox], [["Keep"], false, true]);
+		const there = await stored("Receipt");
+		assert.deepEqual(
+			[there.in.includes("INBOX"), there.in.includes("Labels/Keep"), there.unread],
+			[true, true, false],
+		);
+
+		const again = await sort({ id: sorted.email.id, label: "Noise", markRead: false });
+		assert.match(again.reason, /already has the label "Keep"/);
+		assert.equal((await stored("Receipt")).in.includes("Labels/Noise"), false);
+	});
+
+	it("GIVEN a label the mailbox lacks WHEN it is added THEN nothing changes", async () => {
+		const { id } = await read("Lunch");
+		const problem = await problemOf((mailbox) => mailbox.change({ id, addLabel: "Nose", markRead: true }));
+		assert.equal(problem._tag, "MailRefused");
+		assert.equal((await stored("Lunch")).unread, true);
+	});
+});
+
+describe("searching in Proton Mail", () => {
+	for (const [query, subjects] of [
+		["subject:receipt", ["Receipt"]],
+		["label:Keep", ["Receipt"]],
+		["in:inbox is:unread newer_than:1d", ["Offer", "Lunch"]],
+		['from:ada@example.com "on friday"', ["Lunch"]],
+		["from:nobody@example.com", []],
+	] as const)
+		it(`GIVEN emails WHEN "${query}" is searched THEN ${subjects.length} are found, the newest first`, async () => {
+			const { emails, next } = await search(query);
+			assert.deepEqual(
+				emails.map(({ subject }) => subject),
+				subjects,
+			);
+			assert.equal(next, null);
+		});
+
+	it("GIVEN a word only Gmail knows WHEN it is searched THEN the answer says what works here", async () => {
+		const problem = await problemOf((mailbox) => mailbox.search({ query: "has:attachment", page: null }));
+		assert.match(problem.reason, /can't search for "has:attachment". It knows from:/);
+	});
+
+	it("GIVEN a search that looks like a command WHEN it is searched THEN it is only text", async () => {
+		assert.deepEqual((await search('"x\r\na9 UID STORE 1 +FLAGS (\\Deleted)"')).emails, []);
+	});
+});
+
+describe("a draft in Proton Mail", () => {
+	it("GIVEN an email WHEN an answer is drafted THEN it is among the drafts and nowhere else", async () => {
+		const { id } = await read("Lunch");
+		const draft = { to: ["bo@example.com"], cc: [], subject: "Ré: Lunch", body: "Gern — bis Freitag", answers: id };
+		assert.match((await use((mailbox) => mailbox.draft(draft))).link, /drafts/);
+		const drafts = (await proton.emails()).filter(({ in: folders }) => folders.includes("Drafts"));
+		assert.equal(drafts.length, 1);
+		assert.equal(drafts[0]?.in.includes("Sent"), false);
+	});
+
+	it("GIVEN an address that hides another line WHEN it is drafted THEN it is refused", async () => {
+		const draft = { to: ["a@b.c>\r\nBcc: eve@example.com"], cc: [], subject: "x", body: "y", answers: null };
+		assert.match((await problemOf((mailbox) => mailbox.draft(draft))).reason, /not a plain email address/);
+	});
+});
+
+describe("when Proton Mail fails", () => {
+	it(
+		"GIVEN Proton out of reach WHEN an email is sorted THEN it isn't reported as done",
+		{ timeout: 200_000 },
+		async () => {
+			const { id } = await read("Lunch");
+			await proton.unreachable(true);
+			try {
+				const problem = await problemOf((mailbox) => mailbox.change({ id, addLabel: "People", markRead: false }));
+				assert.deepEqual([problem._tag, problem.reason], ["MailUnavailable", "Proton can't be reached just now."]);
+			} finally {
+				await proton.unreachable(false);
+			}
+			assert.equal((await stored("Lunch")).in.includes("Labels/People"), false);
+		},
+	);
+
+	it("GIVEN another password or an account that left Bridge WHEN mail is read THEN a person has to sign in", async () => {
+		const wrong = Effect.provide(
+			Mailbox.use((mailbox) => mailbox.labels),
+			layerProton({ ...proton.signIn, password: "another" }),
+		);
+		assert.equal((await Effect.runPromise(Effect.flip(wrong)))._tag, "SignInEnded");
+		await proton.endSignIn();
+		assert.equal((await problemOf((mailbox) => mailbox.labels))._tag, "SignInEnded");
+	});
+
+	it("GIVEN another program in Bridge's place WHEN mail is read THEN it never gets the password", async () => {
+		const other = await bridgeStandIn();
+		try {
+			const certificate = other.signIn.certificate;
+			const impostor = await bridgeStandIn();
+			const reading = Effect.provide(
+				Mailbox.use((mailbox) => mailbox.labels),
+				layerProton({ ...impostor.signIn, certificate }),
+			);
+			assert.match((await Effect.runPromise(Effect.flip(reading))).reason, /certificate/);
+			await impostor.close();
+		} finally {
+			await other.close();
+		}
+	});
+});
+
+const use = <A>(using: (mailbox: Mailbox["Service"]) => Effect.Effect<A, MailProblem>): Promise<A> =>
+	Effect.runPromise(Mailbox.use(using).pipe(Effect.provide(layerProton(proton.signIn))));
+
+const problemOf = (using: (mailbox: Mailbox["Service"]) => Effect.Effect<unknown, MailProblem>): Promise<MailProblem> =>
+	Effect.runPromise(Effect.flip(Mailbox.use(using).pipe(Effect.provide(layerProton(proton.signIn)))));
+
+const search = (query: string) => use((mailbox) => mailbox.search({ query, page: null }));
+
+const read = async (subject: string) => {
+	const [found] = (await search(`subject:"${subject}"`)).emails;
+	assert.ok(found, `${subject} is found`);
+	return use((mailbox) => mailbox.read(found.id));
+};
+
+const sort = (request: SortRequest): Promise<Sorted> =>
+	Effect.runPromise(
+		sortEmail(request, { labels: LABELS, mayChange: true }).pipe(Effect.provide(layerProton(proton.signIn))),
+	);
+
+const stored = async (subject: string) => {
+	const found = (await proton.emails()).find((email) => email.subject === subject);
+	assert.ok(found, `${subject} is there`);
+	return found;
+};

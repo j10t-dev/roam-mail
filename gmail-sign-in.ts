@@ -1,7 +1,6 @@
 // Signing in at Google with the person's own Google Cloud client, and the sign-in kept in Roam's vault. Google lets such
 // a client send the browser back to this computer only. From anywhere else the person pastes the address it ended on.
 
-import type { Context, JsonValue, Reference } from "@earendil-works/pi-roam/v1";
 import {
 	completeMcpSignIn,
 	createMcpAuthProvider,
@@ -13,18 +12,11 @@ import {
 	startMcpSignIn,
 	waitForLoopbackSignIn,
 } from "@earendil-works/pi-roam/v1/server";
-import {
-	type CredentialFlow,
-	type CredentialInteraction,
-	returnPageHtml,
-} from "@earendil-works/pi-roam/v1/server/auth";
-import { type Secrets, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
+import { type CredentialInteraction, returnPageHtml } from "@earendil-works/pi-roam/v1/server/auth";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { MailAccounts } from "./accounts.server.ts";
-import { ACCOUNT_FLOW, type AccountId, GMAIL } from "./contract.ts";
+import { GMAIL } from "./contract.ts";
 import { GMAIL_SCOPES, GMAIL_SERVER, type GmailAuth } from "./gmail.ts";
-import { messages } from "./messages.ts";
 
 /** The person's Google Cloud client. */
 export type GoogleClient = { readonly id: string; readonly secret: string };
@@ -36,21 +28,14 @@ export type GmailSignIn = {
 	readonly state: McpOAuthState;
 };
 
-/** The sign-in of a mail account. The client file is asked for once: signing in again uses the client kept before. */
-export const gmailSignInFlow: CredentialFlow = {
-	flow: ACCOUNT_FLOW,
-	failures: "own",
-	methods: [{ method: GMAIL, label: messages.message("signInGoogle") }],
-	run: async (interaction, { thing }, ctx) => {
-		// Cast: only an account starts this flow, and always for itself.
-		const account = thing as AccountId;
-		const kept = await (await ctx.get(MailAccounts, {})).client({ account }, ctx);
-		const client = kept ?? (await askForClient(interaction));
-		const signIn: GmailSignIn = { service: GMAIL, client, state: await signInAtGoogle(client, interaction) };
-		// Cast: the sign-in's state is JSON.
-		return signIn as unknown as JsonValue;
-	},
-};
+/** Signs in at Google. The client file is asked for once: signing in again uses the client kept before. */
+export async function signInToGmail(
+	interaction: CredentialInteraction,
+	kept: GoogleClient | null,
+): Promise<GmailSignIn> {
+	const client = kept ?? (await askForClient(interaction));
+	return { service: GMAIL, client, state: await signInAtGoogle(client, interaction) };
+}
 
 const askForClient = async (interaction: CredentialInteraction): Promise<GoogleClient> => {
 	const pasted = await interaction.prompt({
@@ -141,21 +126,13 @@ const storeInMemory = (): McpOAuthServerStore => {
 	};
 };
 
-/** Where the vault keeps an account's sign-in. */
-export type KeptAt = { readonly thing: AccountId; readonly token: string };
-
-/** The account's sign-in from the vault. Rejects as `withSecret` does. */
-export const keptSignIn = (secrets: Reference<typeof Secrets>, at: KeptAt, context: Context): Promise<GmailSignIn> =>
-	// Cast: what this plugin stored under the token.
-	withSecret(secrets, at, (bytes) => JSON.parse(new TextDecoder().decode(bytes)) as GmailSignIn, context);
-
 /**
- * What sends an account's sign-in to Google and renews it in the vault. An account needs one at a time: it keeps two
- * renewals from happening at once.
+ * What sends a sign-in to Google and renews it; `keep` stores what was renewed. An account needs one at a time: it keeps
+ * two renewals from happening at once.
  */
-export async function gmailAuth(secrets: Reference<typeof Secrets>, at: KeptAt, context: Context): Promise<GmailAuth> {
+export function gmailAuth(kept: GmailSignIn, keep: (renewed: GmailSignIn) => Promise<void>): GmailAuth {
+	let signIn = kept;
 	let lacksPermission = false;
-	let signIn = await keptSignIn(secrets, at, context);
 	let renewals: Promise<unknown> = Promise.resolve();
 	const { settings, ...oauth } = oauthOf(signIn.client);
 	const provider = createMcpAuthProvider({
@@ -168,7 +145,7 @@ export async function gmailAuth(secrets: Reference<typeof Secrets>, at: KeptAt, 
 			load: () => structuredClone(signIn.state),
 			save: async (state) => {
 				signIn = { ...signIn, state };
-				await secrets.replace({ ...at, value: new TextEncoder().encode(JSON.stringify(signIn)) }, context);
+				await keep(signIn);
 			},
 			withRefreshLock: (renew) => {
 				const turn = renewals.then(renew, renew);

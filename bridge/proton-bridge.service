@@ -1,0 +1,24 @@
+[Unit]
+Description=Proton Mail Bridge, for Roam's mail plugin
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=proton-bridge
+Environment=HOME=/var/lib/proton-bridge LANG=C.UTF-8
+WorkingDirectory=/var/lib/proton-bridge
+# It listens on this computer only, ports 1143 (reading) and 1025 (sending, which the plugin never uses).
+ExecStart=/usr/local/lib/proton-bridge/bridge --noninteractive
+StateDirectory=proton-bridge
+StateDirectoryMode=0700
+Restart=always
+RestartSec=10
+MemoryMax=1G
+CPUWeight=20
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

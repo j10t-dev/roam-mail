@@ -1,6 +1,6 @@
 {
 	"name": "j10t-mail",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"description": "Lets an agent read a mailbox, sort it with labels and write drafts, and wakes it when mail arrives.",
 	"keywords": [
 		"pi-roam-plugin"
@@ -31,6 +31,7 @@
 	},
 	"repository": "github:j10t-dev/roam-mail",
 	"dependencies": {
-		"effect": "4.2.3"
+		"effect": "4.2.3",
+		"postal-mime": "4.3.1"
 	}
 }

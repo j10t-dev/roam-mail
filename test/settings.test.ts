@@ -42,6 +42,7 @@ describe("a mail account's settings", () => {
 		await shot("1-new");
 
 		await b.click("[data-providers-start]");
+		await b.click("[data-providers-method-start=gmail]");
 		await b.wait(`document.querySelector("[data-providers-prompt=secret]")`);
 		await shot("2-file");
 		await b.type("[data-providers-prompt=secret]", CLIENT_FILE);
