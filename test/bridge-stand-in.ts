@@ -279,7 +279,10 @@ const factsOf = ({ seen, receivedAt }: Stored): string => {
 function contentOf({ raw }: Stored, asked: string | undefined): string {
 	if (asked === undefined) return "";
 	const head = `${raw.split("\r\n\r\n")[0]}\r\n\r\n`;
-	const text = asked === "RFC822.HEADER" ? head : raw;
+	// Like the real one: BODY[HEADER] of an email that is another one answers the inner head.
+	const isAnother = head.includes("Content-Type: message/rfc822");
+	const inner = raw.split("\r\n\r\n").slice(1, 2).join("");
+	const text = asked === "RFC822.HEADER" ? head : asked.includes("[HEADER") ? (isAnother ? inner : head) : raw;
 	return ` ${asked.replace(".PEEK", "")} {${Buffer.byteLength(text)}}\r\n${text}`;
 }
 

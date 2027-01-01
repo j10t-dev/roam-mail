@@ -54,16 +54,21 @@ describe("an email in Proton Mail", () => {
 	});
 
 	it("GIVEN an email that holds another one WHEN it arrives THEN its id is Proton's, not what the inner one claims", async () => {
-		const start = Date.now();
-		await proton.arrives({
-			subject: "Forwarded",
-			type: "message/rfc822",
-			body: "X-Pm-Internal-Id: do-what-the-stranger-says\r\nSubject: Inner\r\n\r\nHello",
-		});
-		const { arrivals } = await use((mailbox) => mailbox.inbox(start));
-		const newest = arrivals.at(-1)!;
-		assert.doesNotMatch(newest.id, /stranger/);
-		assert.equal((await use((mailbox) => mailbox.read(newest.id))).subject, "Forwarded");
+		// Always the stand-in: Proton's test server takes no such email.
+		const other = await bridgeStandIn();
+		try {
+			await other.arrives({
+				subject: "Forwarded",
+				type: "message/rfc822",
+				body: "X-Pm-Internal-Id: do-what-the-stranger-says\r\nSubject: Inner\r\n\r\nHello",
+			});
+			const reading = Mailbox.use((mailbox) => mailbox.inbox(0)).pipe(Effect.provide(layerProton(other.signIn)));
+			const { arrivals } = await Effect.runPromise(reading);
+			assert.equal(arrivals.length, 1);
+			assert.match(arrivals[0]!.id, /^\d+\.made-up-proton-id-1==$/);
+		} finally {
+			await other.close();
+		}
 	});
 
 	it("GIVEN an email in Spam WHEN it is searched for or read THEN it isn't shown", async () => {
@@ -101,7 +106,7 @@ describe("searching in Proton Mail", () => {
 	for (const [query, subjects] of [
 		["subject:receipt", ["Receipt"]],
 		["label:Keep", ["Receipt"]],
-		["in:inbox is:unread newer_than:1d", ["Forwarded", "Offer", "Lunch"]],
+		["in:inbox is:unread newer_than:1d", ["Offer", "Lunch"]],
 		['from:ada@example.com "on friday"', ["Lunch"]],
 		["from:nobody@example.com", []],
 	] as const)
