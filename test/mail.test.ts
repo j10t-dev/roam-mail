@@ -1,0 +1,209 @@
+// A mail account's life in a real Roam, with a made-up Google and agents that follow a script. The plugin's minute is
+// 40 ms here, so a mailbox is checked every 200 ms.
+
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
+import { BACKGROUND_CONTEXT as context, type SessionId, until } from "@earendil-works/pi-roam/v1";
+import {
+	callAnswer,
+	owner as machineOwner,
+	TEST_MODEL_PROVIDER,
+	testServer,
+	within,
+} from "@earendil-works/pi-roam/v1/testing";
+import type { AccountId, AccountView } from "../contract.ts";
+import { GmailStandIn, LABELS } from "./gmail-stand-in.ts";
+import {
+	agentsAnswer,
+	atSettings,
+	newAccount,
+	newChat,
+	PLUGIN,
+	piOf,
+	placeOf,
+	say,
+	signIn,
+	toldIn,
+	toolCall,
+	vaultReady,
+	type World,
+} from "./world.ts";
+
+const MINUTE = 40;
+/** Long enough for several checks. */
+const A_WHILE = 25 * MINUTE;
+
+let world: World;
+let google: GmailStandIn;
+beforeEach(async () => {
+	process.env.MAIL_MINUTE_MS = `${MINUTE}`;
+	google = new GmailStandIn();
+	google.install();
+	const t = await testServer({ plugins: [PLUGIN, TEST_MODEL_PROVIDER] }, context);
+	await vaultReady(t);
+	world = { t, owner: await machineOwner(t, context), pi: await piOf(t), google };
+});
+afterEach(async () => {
+	const { errors } = world.t;
+	await world.t.close(context);
+	google.uninstall();
+	delete process.env.MAIL_MINUTE_MS;
+	assert.deepEqual(errors, []);
+});
+
+describe("signing in", () => {
+	it("GIVEN a new account WHEN a person signs in THEN it is connected, and the client file is asked for once", async () => {
+		const at = { place: world.pi, account: await newAccount(world, world.pi) };
+		assert.deepEqual(await signIn(world, at), { asked: ["secret", "manual_code"], failure: null });
+		assert.equal((await viewOf(at, ({ signedIn }) => signedIn)).mayChange, false);
+		assert.deepEqual(await signIn(world, at), { asked: ["manual_code"], failure: null });
+	});
+
+	for (const [what, prepare, file, words] of [
+		["that isn't a client file", () => {}, "hello", /isn't the text of a client file/],
+		[
+			"and a box left unticked at Google",
+			() => {
+				google.granted = "https://www.googleapis.com/auth/gmail.readonly";
+			},
+			undefined,
+			/tick every box/,
+		],
+	] as const)
+		it(`GIVEN a paste ${what} WHEN a person signs in THEN it fails in words they can act on`, async () => {
+			prepare();
+			const at = { place: world.pi, account: await newAccount(world, world.pi) };
+			assert.match((await signIn(world, at, file)).failure ?? "", words);
+			assert.equal((await viewOf(at, () => true)).signedIn, false);
+		});
+});
+
+describe("an agent with a mailbox", () => {
+	it("GIVEN a trial WHEN the agent sorts an email THEN nothing changes until a person allows it", async () => {
+		const at = await connected();
+		google.arrives({ id: "one" });
+		const sort = toolCall("sort", { account: at.account, email: "one", label: "Noise", markRead: true });
+		await agentsAnswer(world, [sort, "Seen.", sort, "Done."]);
+		const chat = await newChat(world, "Mail");
+		assert.match(await say(world, chat, "Sort it"), /would change/);
+		assert.deepEqual(google.emails[0]?.labelIds, ["INBOX", "UNREAD"]);
+
+		await atSettings(world, at, (edit, ctx) => edit.setMayChange({ mayChange: true }, ctx));
+		assert.match(await say(world, chat, "Sort it now"), /\\"changed\\"/);
+		assert.deepEqual(google.emails[0]?.labelIds, ["INBOX", "Label_6"]);
+	});
+
+	it("GIVEN two sorts at once WHEN each gives another label THEN the email gets one of them", async () => {
+		const at = await connected();
+		await atSettings(world, at, (edit, ctx) => edit.setMayChange({ mayChange: true }, ctx));
+		google.arrives({ id: "one" });
+		const both = ["Keep", "Noise"].map(
+			(label) => `tools.j10t__mail__account__sort(${JSON.stringify({ account: at.account, email: "one", label })})`,
+		);
+		await agentsAnswer(world, [
+			callAnswer("codemode", {
+				code: `return (await Promise.all([${both.join(", ")}])).map((each) => each.outcome);`,
+			}),
+			"Done.",
+		]);
+		const said = await say(world, await newChat(world, "Mail"), "Sort it twice");
+		assert.match(said, /\\"changed\\"/);
+		assert.match(said, /\\"unchanged\\"/);
+		assert.equal(google.emails[0]?.labelIds.filter((label) => label.startsWith("Label_")).length, 1);
+	});
+
+	it("GIVEN a place without an account WHEN an agent works there THEN it is offered no mail tools", async () => {
+		await agentsAnswer(world, ["Hello."]);
+		await newAccount(world, placeOf(await newChat(world, "Mail")));
+		assert.equal((await say(world, await newChat(world, "Elsewhere"), "Hi")).includes("j10t__mail"), false);
+	});
+
+	it("GIVEN an account in one chat WHEN an agent with another account uses it THEN it is refused", async () => {
+		await agentsAnswer(world, []);
+		const place = placeOf(await newChat(world, "Mail"));
+		const account = await newAccount(world, place);
+		await signIn(world, { place, account });
+		google.arrives({ id: "one", text: "A secret plan" });
+		await agentsAnswer(world, [toolCall("read", { account, email: "one" }), "I can't."]);
+		const elsewhere = await newChat(world, "Elsewhere");
+		await newAccount(world, placeOf(elsewhere));
+		const said = await say(world, elsewhere, "Read my mail");
+		assert.match(said, /j10t__mail__account/);
+		assert.equal(said.includes("A secret plan"), false);
+		assert.equal(google.calls.includes("get_message"), false);
+	});
+
+	it("GIVEN labels the mailbox lacks WHEN a person allows them THEN they are refused by name", async () => {
+		const at = await connected();
+		await assert.rejects(
+			atSettings(world, at, (edit, ctx) => edit.setLabels({ labels: ["Noise", "Nose"] }, ctx)),
+			/Nose/,
+		);
+		assert.deepEqual((await viewOf(at, () => true)).labels, LABELS);
+	});
+});
+
+describe("a watched mailbox", () => {
+	it("GIVEN a chat that watches WHEN emails arrive THEN it is woken for those alone, each once", async () => {
+		google.arrives({ id: "before", receivedAt: Date.now() - 1000 });
+		const { chat } = await watching(["Told.", "Told again."]);
+		await wait(A_WHILE);
+		assert.deepEqual(await toldIn(world, chat, 0), []);
+
+		google.arrives({ id: "first" });
+		const [first] = await toldIn(world, chat, 1);
+		assert.match(first ?? "", /1 new email in mailbox \\"Gmail\\".*Their ids: first/);
+
+		await wait(A_WHILE);
+		google.arrives({ id: "second" });
+		const all = await toldIn(world, chat, 2);
+		assert.equal(all.length, 2);
+		assert.match(all[1] ?? "", /Their ids: second/);
+	});
+
+	it("GIVEN a sign-in Google ended WHEN a person signs in again THEN the chat hears of both, and of the mail between", async () => {
+		const { chat, at } = await watching(["Oh no.", "Told."]);
+		google.signInEnded = true;
+		const [trouble] = await toldIn(world, chat, 1);
+		assert.match(trouble ?? "", /can't be checked since.*new sign-in/);
+		google.arrives({ id: "meanwhile" });
+		await wait(A_WHILE);
+
+		google.signInEnded = false;
+		await signIn(world, at);
+		const all = await toldIn(world, chat, 2);
+		assert.equal(all.length, 2);
+		assert.match(all[1] ?? "", /Their ids: meanwhile/);
+		assert.equal((await viewOf(at, ({ watching }) => watching?.trouble === null)).signedIn, true);
+	});
+
+	it("GIVEN a chat that watches WHEN a person stops it THEN nothing wakes it", async () => {
+		const { chat, at } = await watching([]);
+		await atSettings(world, at, (edit, ctx) => edit.unwatch({}, ctx));
+		google.arrives({ id: "late" });
+		await wait(A_WHILE);
+		assert.deepEqual(await toldIn(world, chat, 0), []);
+	});
+});
+
+type At = { readonly place: typeof world.pi; readonly account: AccountId };
+
+const connected = async (): Promise<At> => {
+	const at = { place: world.pi, account: await newAccount(world, world.pi) };
+	await signIn(world, at);
+	await atSettings(world, at, (edit, ctx) => edit.setLabels({ labels: LABELS }, ctx));
+	return at;
+};
+
+/** A chat whose agent watches a connected mailbox, then gives `answers` in turn. */
+const watching = async (answers: readonly string[]): Promise<{ readonly chat: SessionId; readonly at: At }> => {
+	const at = await connected();
+	await agentsAnswer(world, [toolCall("watch", { account: at.account }), "I watch it.", ...answers]);
+	const chat = await newChat(world, "Mail");
+	await say(world, chat, "Watch my mail");
+	return { chat, at };
+};
+
+const viewOf = (at: At, test: (view: AccountView) => boolean): Promise<AccountView> =>
+	atSettings(world, at, (edit, ctx) => until(edit.view, test, within("the account", ctx)));

@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "j10t.mail",
+	"version": "0.1.0",
+	"title": "Mail",
+	"description": "Lets an agent read a mailbox, sort it with labels and write drafts, and wakes it when mail arrives.",
+	"icon": "inbox",
+	"requires": ["pi.auth", "pi.harness", "pi.secrets", "pi.sessions"]
+}
