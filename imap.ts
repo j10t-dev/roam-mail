@@ -10,6 +10,12 @@ export class ImapRefused extends Error {}
 /** The server isn't there, went away or doesn't answer. */
 export class ImapLost extends Error {}
 
+/** The server didn't finish a command in time. */
+export class ImapSlow extends ImapLost {}
+
+/** Another program answers than the one whose certificate is known: it gets nothing. */
+export class ImapStranger extends Error {}
+
 /** A command's part: an IMAP word as it is, or a `text` of someone else's. */
 export type ImapPart = string | { readonly text: string | Buffer };
 
@@ -119,11 +125,12 @@ const secured = (socket: Socket, { host, certificate }: ImapServer): Promise<TLS
 		const tls = connectTls(
 			certificate === undefined ? { socket, rejectUnauthorized: false } : { socket, host, ca: certificate },
 			() => {
-				tls.off("error", reject);
 				resolve(tls);
 			},
 		);
-		tls.once("error", reject);
+		tls.once("error", (error) => {
+			reject(certificate === undefined ? error : new ImapStranger(error.message));
+		});
 	});
 
 const pemOf = (certificate: Buffer): string =>
@@ -135,7 +142,7 @@ async function within<A>(ms: number, work: Promise<A>): Promise<A> {
 		return await Promise.race([
 			work,
 			new Promise<never>((_resolve, reject) => {
-				timer = setTimeout(() => reject(new ImapLost("the mail server doesn't answer")), ms);
+				timer = setTimeout(() => reject(new ImapSlow("the mail server doesn't answer")), ms);
 			}),
 		]);
 	} finally {

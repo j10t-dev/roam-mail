@@ -220,7 +220,8 @@ export function serveAccounts(host: FacetHost<PiRoamPrincipal>): void {
 						))
 							tx.put(toldEmails, { account: id, email, receivedAt });
 						watch = afterInbox(current.watch, inbox.success, { known, now, messageId });
-						tx.deleteWhere(toldEmails, (row) => and(eq(row.account, id), lt(row.receivedAt, from)));
+						// A mail service may count arrivals in whole seconds, and so look up to one further back.
+						tx.deleteWhere(toldEmails, (row) => and(eq(row.account, id), lt(row.receivedAt, from - 1000)));
 					} else watch = afterProblem(current.watch, inbox.failure, { now, messageId });
 					tx.update(accounts, { account: id }, { watch, undelivered: "" });
 					return { ...current, watch };

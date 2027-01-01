@@ -237,7 +237,10 @@ describe("a second mailbox, in Proton Mail", () => {
 		const chat = await newChat(world, "Mail");
 		await say(world, chat, "Watch my mail");
 		await proton.arrives({ subject: "Receipt" });
-		assert.match((await toldIn(world, chat, 1))[0] ?? "", /1 new email in mailbox \\"Proton\\".*proton-id-1==/);
+		assert.match(
+			(await toldIn(world, chat, 1))[0] ?? "",
+			/1 new email in mailbox \\"Proton\\".*made-up-proton-id-1==/,
+		);
 		google.arrives({ id: "first" });
 		assert.match((await toldIn(world, chat, 2))[1] ?? "", /1 new email in mailbox \\"Gmail\\".*Their ids: first/);
 
@@ -247,6 +250,23 @@ describe("a second mailbox, in Proton Mail", () => {
 		assert.match(await say(world, chat, "Sort it now"), /\\"changed\\"/);
 		const [receipt] = await proton.emails();
 		assert.deepEqual(receipt, { subject: "Receipt", unread: false, in: ["All Mail", "INBOX", "Labels/Keep"] });
+	});
+
+	it("GIVEN an email from the very second the watch began WHEN the mailbox is checked again THEN it is told once", async () => {
+		const at = { place: world.pi, account: await newAccount(world, world.pi, "Proton") };
+		await signInToProton(world, at, proton.signIn);
+		await agentsAnswer(world, [toolCall("watch", { account: at.account }), "I watch it.", ...Array(9).fill("Told.")]);
+		const chat = await newChat(world, "Mail");
+		const before = Date.now();
+		await say(world, chat, "Watch my mail");
+		// One of these seconds is the one in which the watch began.
+		for (let at = Math.floor(before / 1000) * 1000; at <= Date.now(); at += 1000)
+			await proton.arrives({ subject: `At ${at}`, receivedAt: at });
+		await toldIn(world, chat, 1);
+		await wait(A_WHILE);
+		const ids = (await toldIn(world, chat, 1)).flatMap((message) => message.match(/made-up-proton-id-\d+/g) ?? []);
+		assert.ok(ids.length > 0);
+		assert.deepEqual(ids, [...new Set(ids)]);
 	});
 
 	it("GIVEN a wrong password WHEN a person connects it THEN it says so, and nothing is kept", async () => {

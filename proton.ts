@@ -3,8 +3,18 @@
 
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
 import { readEmail } from "./email-text.ts";
-import { ImapConnection, type ImapPart, ImapRefused, type ImapServer, type ImapValue } from "./imap.ts";
+import {
+	ImapConnection,
+	ImapLost,
+	type ImapPart,
+	ImapRefused,
+	type ImapServer,
+	ImapSlow,
+	ImapStranger,
+	type ImapValue,
+} from "./imap.ts";
 import {
 	type Arrival,
 	type Change,
@@ -20,6 +30,7 @@ import {
 	SignInEnded,
 } from "./mailbox.ts";
 import { imapDay, parseSearch, UnknownSearch } from "./search-words.ts";
+import { minuteMs } from "./watch.ts";
 
 /** What Bridge wants of a mail program. The password is Bridge's own: it opens nothing but Bridge on this computer. */
 export type BridgeSignIn = ImapServer & { readonly user: string; readonly password: string };
@@ -29,7 +40,14 @@ export const layerProton = (signIn: BridgeSignIn): Layer.Layer<Mailbox, MailProb
 	Layer.effect(
 		Mailbox,
 		Effect.acquireRelease(
-			attempt(async () => openBridge(signIn)),
+			attempt(async () => openBridge(signIn)).pipe(
+				// Bridge that has just started knows no account yet.
+				Effect.retry({
+					times: 1,
+					schedule: Schedule.spaced(minuteMs() / 2),
+					while: ({ _tag }) => _tag === "SignInEnded",
+				}),
+			),
 			(connection) => Effect.sync(() => connection.close()),
 		).pipe(
 			Effect.map((connection): Mailbox["Service"] => {
@@ -67,6 +85,8 @@ const attempt = <A>(work: () => Promise<A>): Effect.Effect<A, MailProblem> =>
 function problemOf(error: unknown): MailProblem {
 	if (error instanceof NotSignedIn)
 		return new SignInEnded({ reason: "Proton Mail Bridge doesn't know this account any more." });
+	if (error instanceof ImapStranger)
+		return new SignInEnded({ reason: "Proton Mail Bridge was set up anew, or another program took its place." });
 	if (error instanceof Refusal || error instanceof UnknownSearch) return new MailRefused({ reason: error.message });
 	if (error instanceof ImapRefused)
 		// Bridge passes on what became of its own request to Proton: 503 PUT https://…
@@ -87,8 +107,11 @@ const NEVER_SHOWN = ["Spam", "Trash"];
 const LABELS = "Labels/";
 const PAGE = 20;
 const DAY_MS = 86_400_000;
-const HEAD = "BODY.PEEK[HEADER]";
-const PROTON_ID = "BODY.PEEK[HEADER.FIELDS (X-PM-INTERNAL-ID)]";
+/**
+ * An email's own head. Not `BODY[HEADER]`: of an email that holds another one, Bridge then gives the inner head, which a
+ * stranger wrote.
+ */
+const HEAD = "RFC822.HEADER";
 
 /** An email in the folder that is open. */
 type Entry = {
@@ -113,13 +136,14 @@ class BridgeMailbox {
 		const from = Math.floor(since / 1000) * 1000;
 		await this.#look(INBOX);
 		const uids = await this.#find(["SINCE", imapDay(from - DAY_MS)]);
-		const entries = await this.#entries(uids, PROTON_ID);
+		const entries = (await this.#entries(uids, HEAD)).filter(({ receivedAt }) => receivedAt >= from);
 		return {
 			arrivals: entries
-				.filter(({ receivedAt }) => receivedAt >= from)
+				.filter((entry) => protonIdOf(entry) !== "")
 				.map((entry): Arrival => ({ id: idOf(entry), receivedAt: entry.receivedAt }))
 				.toSorted((a, b) => a.receivedAt - b.receivedAt),
-			heldBack: 0,
+			// What Bridge can't decrypt it shows without an id.
+			heldBack: entries.filter((entry) => protonIdOf(entry) === "").length,
 		};
 	}
 
@@ -131,7 +155,7 @@ class BridgeMailbox {
 			place._tag === "Everywhere" ? EVERYTHING : place._tag === "Label" ? LABELS + place.name : place.name,
 		);
 		const first = Number(page ?? 0);
-		const found = (await this.#entries(await this.#find(criteria), "FLAGS")).toSorted(newestFirst);
+		const found = (await this.#entries(await this.#find(criteria).catch(tooSlow), "FLAGS")).toSorted(newestFirst);
 		const shown = found.slice(first, first + PAGE);
 		const entries = await this.#entries(
 			shown.map(({ uid }) => uid),
@@ -164,7 +188,9 @@ class BridgeMailbox {
 	async labels(): Promise<readonly string[]> {
 		// Bridge takes a counted block here for a folder's name.
 		const { lines } = await this.#connection.command("LIST", ["LIST", '""', `"${LABELS}*"`]);
-		return lines.map((line) => labelOf(String(line.at(-1))));
+		return lines
+			.filter(([flags]) => !(Array.isArray(flags) && flags.includes("\\Noselect")))
+			.map((line) => labelOf(String(line.at(-1))));
 	}
 
 	async change({ id, addLabel, markRead }: Change): Promise<void> {
@@ -175,7 +201,13 @@ class BridgeMailbox {
 		const uid = (await this.#uidsOf([receivedAt])).get(protonId);
 		if (uid === undefined) throw new Refusal("It is not in the inbox any more.");
 		if (addLabel !== null) await this.#connection.command("COPY", ["UID COPY", uid, folderText(LABELS + addLabel)]);
-		if (markRead) await this.#connection.command("FETCH", ["UID STORE", uid, "+FLAGS", "(\\Seen)"]);
+		if (!markRead) return;
+		try {
+			await this.#connection.command("FETCH", ["UID STORE", uid, "+FLAGS", "(\\Seen)"]);
+		} catch (error) {
+			// The label is there by now: this is no plain refusal.
+			throw addLabel === null ? error : new ImapLost(error instanceof Error ? error.message : String(error));
+		}
 	}
 
 	async draft({ to, cc, subject, body, answers }: Draft): Promise<{ readonly link: string }> {
@@ -218,7 +250,7 @@ class BridgeMailbox {
 
 	/** The emails of the open folder that arrived at these times, by Proton's id. */
 	async #uidsOf(times: readonly number[]): Promise<ReadonlyMap<string, string>> {
-		const entries = await this.#entries(await this.#find(aroundDays(times)), PROTON_ID);
+		const entries = await this.#entries(await this.#find(aroundDays(times)), HEAD);
 		return new Map(entries.map((entry) => [protonIdOf(entry), entry.uid]));
 	}
 
@@ -236,19 +268,26 @@ class BridgeMailbox {
 	}
 }
 
+/** A search by words makes Bridge read every email of the place. */
+const tooSlow = (error: unknown): never => {
+	if (!(error instanceof ImapSlow)) throw error;
+	throw new Refusal("Bridge needs too long for this search. Look in a smaller place: add in:inbox or label:.");
+};
+
 const newestFirst = (a: Entry, b: Entry): number => b.receivedAt - a.receivedAt || Number(b.uid) - Number(a.uid);
 
 /** An email's id: when it arrived and Proton's own id, so that it is found in any folder without reading all of it. */
 const idOf = (entry: Entry): string => `${entry.receivedAt / 1000}.${protonIdOf(entry)}`;
 
 function wantedOf(id: string): { readonly receivedAt: number; readonly protonId: string } {
-	const [, seconds, protonId] = /^(\d{1,12})\.(.+)$/.exec(id) ?? [];
+	const [, seconds, protonId] = /^(\d{1,12})\.([\w-]{16,120}={0,2})$/.exec(id) ?? [];
 	if (seconds === undefined || protonId === undefined) throw new Refusal("That is not the id of an email here.");
 	return { receivedAt: Number(seconds) * 1000, protonId };
 }
 
+/** Proton's id of an email; "" when Bridge gives none. */
 const protonIdOf = ({ content }: Entry): string =>
-	/^X-Pm-Internal-Id: *(\S+)/im.exec(content.toString("latin1"))?.[1] ?? "";
+	/^X-Pm-Internal-Id: *([\w-]{16,120}={0,2})\r?$/im.exec(content.toString("latin1"))?.[1] ?? "";
 
 /** The days of these times, each with the one before and after it: servers differ in where a day begins. */
 function aroundDays(times: readonly number[]): readonly string[] {
@@ -261,7 +300,8 @@ function aroundDays(times: readonly number[]): readonly string[] {
 
 function entryOf(line: readonly ImapValue[]): Entry | undefined {
 	const fields = line.find((value): value is readonly ImapValue[] => Array.isArray(value)) ?? [];
-	const after = (name: string): ImapValue | undefined => fields[fields.indexOf(name) + 1];
+	const after = (name: string): ImapValue | undefined =>
+		fields.includes(name) ? fields[fields.indexOf(name) + 1] : undefined;
 	const flags = after("FLAGS");
 	const content = fields.find((value) => Buffer.isBuffer(value));
 	const uid = after("UID");

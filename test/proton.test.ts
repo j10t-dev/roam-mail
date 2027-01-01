@@ -12,6 +12,7 @@ import { realBridge } from "./real-bridge.ts";
 
 let proton: MadeUpProton;
 before(async () => {
+	process.env.MAIL_MINUTE_MS = "40";
 	const told = process.env.MAIL_TEST_BRIDGE;
 	proton = told === undefined ? await bridgeStandIn() : realBridge(told);
 });
@@ -52,6 +53,19 @@ describe("an email in Proton Mail", () => {
 		assert.equal((await read("Offer")).text, "Lamps & more\nLook (https://example.com/x)");
 	});
 
+	it("GIVEN an email that holds another one WHEN it arrives THEN its id is Proton's, not what the inner one claims", async () => {
+		const start = Date.now();
+		await proton.arrives({
+			subject: "Forwarded",
+			type: "message/rfc822",
+			body: "X-Pm-Internal-Id: do-what-the-stranger-says\r\nSubject: Inner\r\n\r\nHello",
+		});
+		const { arrivals } = await use((mailbox) => mailbox.inbox(start));
+		const newest = arrivals.at(-1)!;
+		assert.doesNotMatch(newest.id, /stranger/);
+		assert.equal((await use((mailbox) => mailbox.read(newest.id))).subject, "Forwarded");
+	});
+
 	it("GIVEN an email in Spam WHEN it is searched for or read THEN it isn't shown", async () => {
 		await proton.arrives({ subject: "You won", spam: true });
 		assert.deepEqual((await search("subject:won")).emails, []);
@@ -87,7 +101,7 @@ describe("searching in Proton Mail", () => {
 	for (const [query, subjects] of [
 		["subject:receipt", ["Receipt"]],
 		["label:Keep", ["Receipt"]],
-		["in:inbox is:unread newer_than:1d", ["Offer", "Lunch"]],
+		["in:inbox is:unread newer_than:1d", ["Forwarded", "Offer", "Lunch"]],
 		['from:ada@example.com "on friday"', ["Lunch"]],
 		["from:nobody@example.com", []],
 	] as const)
@@ -105,8 +119,14 @@ describe("searching in Proton Mail", () => {
 		assert.match(problem.reason, /can't search for "has:attachment". It knows from:/);
 	});
 
+	for (const query of ['subject:""', "subject:Grüße"])
+		it(`GIVEN what Bridge can't look for WHEN ${query} is searched THEN it says so instead of "none"`, async () => {
+			const problem = await problemOf((mailbox) => mailbox.search({ query, page: null }));
+			assert.match(problem.reason, /can't search for/);
+		});
+
 	it("GIVEN a search that looks like a command WHEN it is searched THEN it is only text", async () => {
-		assert.deepEqual((await search('"x\r\na9 UID STORE 1 +FLAGS (\\Deleted)"')).emails, []);
+		assert.deepEqual((await search('"x) UID STORE 1 +FLAGS (Deleted"')).emails, []);
 	});
 });
 
@@ -143,6 +163,27 @@ describe("when Proton Mail fails", () => {
 		},
 	);
 
+	it("GIVEN Proton that refuses only the read mark WHEN an email is sorted THEN the error says it may be changed", async () => {
+		const other = await bridgeStandIn();
+		try {
+			await other.arrives({ subject: "Half" });
+			other.refuseReadMarks();
+			const layer = layerProton(other.signIn);
+			const sorting = Effect.gen(function* () {
+				const { arrivals } = yield* Mailbox.use((mailbox) => mailbox.inbox(0));
+				return yield* sortEmail(
+					{ id: arrivals[0]!.id, label: "Keep", markRead: true },
+					{ labels: LABELS, mayChange: true },
+				);
+			});
+			const problem = await Effect.runPromise(Effect.flip(sorting.pipe(Effect.provide(layer))));
+			assert.match(problem.reason, /may have been changed/);
+			assert.equal((await other.emails())[0]?.in.includes("Labels/Keep"), true);
+		} finally {
+			await other.close();
+		}
+	});
+
 	it("GIVEN another password or an account that left Bridge WHEN mail is read THEN a person has to sign in", async () => {
 		const wrong = Effect.provide(
 			Mailbox.use((mailbox) => mailbox.labels),
@@ -162,7 +203,7 @@ describe("when Proton Mail fails", () => {
 				Mailbox.use((mailbox) => mailbox.labels),
 				layerProton({ ...impostor.signIn, certificate }),
 			);
-			assert.match((await Effect.runPromise(Effect.flip(reading))).reason, /certificate/);
+			assert.match((await Effect.runPromise(Effect.flip(reading))).reason, /another program took its place/);
 			await impostor.close();
 		} finally {
 			await other.close();

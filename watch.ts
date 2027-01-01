@@ -111,7 +111,7 @@ export function wakeText(news: News, account: { readonly id: string; readonly na
 				heldBack === 0
 					? ""
 					: `The mail service held back ${heldBack} conversation${heldBack === 1 ? "" : "s"} in ${mailbox} that it ` +
-						"finds suspicious. You can't read them. Tell the person to look in the mailbox themselves.",
+						"finds suspicious or can't decrypt. You can't read them. Tell the person to look in the mailbox themselves.",
 			];
 			return parts.filter((part) => part !== "").join("\n\n");
 		}

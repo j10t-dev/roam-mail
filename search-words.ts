@@ -13,7 +13,7 @@ export class UnknownSearch extends Error {}
 
 /** The words a search may use, for the agents' tool. */
 export const SEARCH_WORDS =
-	'from: to: subject: label: is:unread is:read in:inbox in:sent in:archive newer_than:7d older_than:7d after:2026/12/31 before:2026/12/31, and plain or "quoted" words; no OR, no minus';
+	'from: to: subject: label: is:unread is:read in:inbox in:sent in:archive newer_than:7d older_than:7d after:2026/12/31 before:2026/12/31, and plain or "quoted" words in plain letters only (no é or ü); no OR, no minus. A word in an email\'s text can be missed';
 
 const FOLDERS = new Map([
 	["inbox", "INBOX"],
@@ -29,6 +29,8 @@ export function parseSearch(words: string, now: number): Search {
 	const criteria: ImapPart[] = [];
 	for (const [whole, name = "", quoted, plain] of words.matchAll(/(?:([a-z_]+):)?(?:"([^"]*)"|(\S+))/gi)) {
 		const value = quoted ?? plain ?? "";
+		// Bridge looks through emails as they travel, where other letters are written in a code.
+		if (value === "" || !/^[ -~]*$/.test(value)) throw unknown(whole);
 		switch (name.toLowerCase()) {
 			case "":
 				if (whole === "OR" || whole === "AND" || /^[-({]/.test(whole)) throw unknown(whole);

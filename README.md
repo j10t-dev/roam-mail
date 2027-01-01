@@ -31,7 +31,7 @@ This goes through [Proton Mail Bridge](https://proton.me/mail/bridge), Proton's 
 3. Make a second **Mail account** in Roam, press **Connect a mailbox**, then **Proton Mail, through Proton Mail Bridge**, and paste both.
 4. Type the labels agents may use. They have to exist in Proton Mail.
 
-What is different from Gmail: a search knows only the common words (`from:`, `subject:`, `is:unread`, `label:`, `newer_than:` and a few more). Spam and Trash are never shown. An email's link opens a search for its subject, because Bridge doesn't say where it is. Without internet Bridge still answers from what it has, so new email is told once it is back.
+What is different from Gmail: a search knows only the common words (`from:`, `subject:`, `is:unread`, `label:`, `newer_than:` and a few more). Spam and Trash are never shown. An email's link opens a search for its subject, because Bridge doesn't say where it is. While Proton can't be reached, Bridge answers from what it has or not at all; new email is told once it is back. Words with letters like é or ü can't be searched, and a search by words in a large mailbox needs `in:inbox` or `label:` beside it.
 
 ### Try it before it changes anything
 

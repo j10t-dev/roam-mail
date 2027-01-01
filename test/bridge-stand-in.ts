@@ -15,6 +15,8 @@ export type MadeUpEmail = {
 	readonly body?: string;
 	readonly type?: string;
 	readonly spam?: boolean;
+	/** When it arrived; now if left out. The real Bridge takes no other time. */
+	readonly receivedAt?: number;
 	/** More lines of its head. */
 	readonly head?: readonly string[];
 };
@@ -61,7 +63,12 @@ export const rawOf = ({
 	].join("\r\n");
 
 /** Starts the stand-in on a free port. */
-export async function bridgeStandIn(): Promise<MadeUpProton> {
+export async function bridgeStandIn(): Promise<
+	MadeUpProton & {
+		/** Labels go on working; marking as read is refused. */
+		readonly refuseReadMarks: () => void;
+	}
+> {
 	const folder = mkdtempSync(join(tmpdir(), "mail-bridge-"));
 	const [key, cert] = [join(folder, "key.pem"), join(folder, "cert.pem")];
 	const made = "req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=127.0.0.1";
@@ -102,6 +109,9 @@ export async function bridgeStandIn(): Promise<MadeUpProton> {
 				unread: !email.seen,
 				in: [...email.in.keys()],
 			})),
+		refuseReadMarks: () => {
+			box.refusesReadMarks = true;
+		},
 		unreachable: async (is) => {
 			box.unreachable = is;
 		},
@@ -121,16 +131,17 @@ class Box {
 	readonly labels = [...LABELS];
 	signedIn = true;
 	unreachable = false;
+	refusesReadMarks = false;
 	#uid = 0;
 
 	arrives(email: MadeUpEmail): void {
-		const id = `proton-id-${this.emails.length + 1}==`;
+		const id = `made-up-proton-id-${this.emails.length + 1}==`;
 		const raw = `X-Pm-Internal-Id: ${id}\r\n${rawOf(email)}`;
 		const folders = new Map([
 			["All Mail", ++this.#uid],
 			[email.spam === true ? "Spam" : "INBOX", ++this.#uid],
 		]);
-		this.emails.push({ id, raw, receivedAt: Date.now(), seen: false, in: folders });
+		this.emails.push({ id, raw, receivedAt: email.receivedAt ?? Date.now(), seen: false, in: folders });
 	}
 
 	put(email: Stored, folder: string): void {
@@ -201,6 +212,7 @@ class Talk {
 				if (!this.#box.signedIn) return "NO no such user";
 				return second === "bridge-password" ? "OK Logged in" : "NO Incorrect login credentials";
 			case "LIST":
+				this.#say('LIST (\\Noselect \\Unmarked) "/" "Labels/Group"');
 				for (const label of this.#box.labels) this.#say(`LIST (\\Unmarked) "/" "Labels/${label}"`);
 				return "OK LIST";
 			case "SELECT":
@@ -217,7 +229,7 @@ class Talk {
 			}
 			case "UID FETCH": {
 				const wanted = new Set(first.split(",").map(Number));
-				const content = words.find((word) => word.startsWith("BODY"));
+				const content = words.find((word) => /^(?:BODY|RFC822)/.test(word));
 				for (const [at, [email, uid]] of this.#emails().entries())
 					if (wanted.has(uid))
 						this.#say(`${at + 1} FETCH (UID ${uid} ${factsOf(email)}${contentOf(email, content)})`);
@@ -226,6 +238,8 @@ class Talk {
 			case "UID COPY":
 				return this.#changes(first, (email) => this.#box.put(email, second));
 			case "UID STORE":
+				if (this.#box.refusesReadMarks)
+					return "NO 429 PUT https://mail.proton.me/api/mail/v4/messages/read: too many requests";
 				return this.#changes(first, (email) => {
 					email.seen = true;
 				});
@@ -262,10 +276,10 @@ const factsOf = ({ seen, receivedAt }: Stored): string => {
 	return `FLAGS (\\Recent${seen ? " \\Seen" : ""}) INTERNALDATE "${day}-${month}-${year} ${time} +0000"`;
 };
 
-function contentOf({ id, raw }: Stored, asked: string | undefined): string {
+function contentOf({ raw }: Stored, asked: string | undefined): string {
 	if (asked === undefined) return "";
 	const head = `${raw.split("\r\n\r\n")[0]}\r\n\r\n`;
-	const text = asked.includes("X-PM") ? `X-Pm-Internal-Id: ${id}\r\n\r\n` : asked.includes("HEADER") ? head : raw;
+	const text = asked === "RFC822.HEADER" ? head : raw;
 	return ` ${asked.replace(".PEEK", "")} {${Buffer.byteLength(text)}}\r\n${text}`;
 }
 

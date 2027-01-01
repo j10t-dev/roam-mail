@@ -72,7 +72,7 @@ function MailboxPart({ thing, view: { signedIn, service }, edit }: PartProps & {
 						label={signedIn ? t("signInAgain") : t("signIn")}
 						// Someone who signs in again stays with their mail service.
 						methods={service === null ? undefined : [service]}
-						name="Google"
+						name={service === "proton" ? "Proton Mail Bridge" : "Google"}
 						onDone={(attempt) => void action.run((ctx) => edit.signIn({ attempt }, ctx))}
 						press="row"
 					/>

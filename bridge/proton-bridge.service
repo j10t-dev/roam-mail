@@ -6,6 +6,8 @@ Wants=network-online.target
 [Service]
 User=proton-bridge
 Environment=HOME=/var/lib/proton-bridge LANG=C.UTF-8
+# It plans the first download by the whole computer's memory, not by what it may use here.
+Environment=BRIDGE_SYNC_FORCE_MINIMUM_SPEC=1
 WorkingDirectory=/var/lib/proton-bridge
 # It listens on this computer only, ports 1143 (reading) and 1025 (sending, which the plugin never uses).
 ExecStart=/usr/local/lib/proton-bridge/bridge --noninteractive
