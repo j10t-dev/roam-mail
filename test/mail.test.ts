@@ -80,6 +80,14 @@ describe("signing in", () => {
 });
 
 describe("an agent with a mailbox", () => {
+	it("GIVEN an account above its chat WHEN the agent asks for accounts THEN it gets the id and what it may do", async () => {
+		const at = await connected();
+		await agentsAnswer(world, [toolCall("accounts", {}), "One."]);
+		const said = (await say(world, await newChat(world, "Mail"), "Which accounts?")).replaceAll("\\", "");
+		const state = { signedIn: true, labels: LABELS, mayChange: false, watching: null };
+		assert.ok(said.includes(JSON.stringify({ accounts: [{ account: at.account, name: "Gmail", state }] })), said);
+	});
+
 	it("GIVEN a trial WHEN the agent sorts an email THEN nothing changes until a person allows it", async () => {
 		const at = await connected();
 		google.arrives({ id: "one" });

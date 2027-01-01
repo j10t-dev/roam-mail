@@ -53,11 +53,11 @@ After each change the plugin reads the email again, and the agent is told what i
 
 ## For agents
 
-The tools are `j10t__mail__account__<verb>`, called from scripts: `status`, `search`, `read`, `sort`, `draft`, `watch`, `unwatch` and `make`. `api("j10t__mail__account")` explains each.
+The tools are `j10t__mail__account__<verb>`, called from scripts: `accounts`, `search`, `read`, `sort`, `draft`, `watch` and `unwatch`. `api("j10t__mail__account")` explains each.
 
 To sort a mailbox:
 
-1. `pi__things__workspace__things({ kind: "j10t__mail__account" })` gives the account's id, and `status` the labels you may give.
+1. `accounts` gives each account's id and the labels you may give.
 2. Ids of emails come from the message that woke you, or from `search` with a search as typed in Gmail. Sort what was there before the watch only when asked to.
 3. `read` the email. That doesn't mark it as read.
 4. `sort` it with a label's name, `markRead`, or both. It acts on that one email, not its conversation. Call it in a trial too: it says what would happen.
