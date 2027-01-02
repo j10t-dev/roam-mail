@@ -13,7 +13,7 @@ export class UnknownSearch extends Error {}
 
 /** The words a search may use, for the agents' tool. */
 export const SEARCH_WORDS =
-	'from: to: subject: label: is:unread is:read in:inbox in:sent in:archive newer_than:7d older_than:7d after:2026/12/31 before:2026/12/31, and plain or "quoted" words in plain letters only (no é or ü); no OR, no minus. A word in an email\'s text can be missed';
+	'from: to: subject: label: is:unread is:read in:inbox in:sent in:archive newer_than:7d older_than:7d after:2026/12/31 before:2026/12/31, and plain or "quoted" words in plain letters only (no é or ü); only one in: or label:, no OR, no minus. A word in an email\'s text can be missed';
 
 const FOLDERS = new Map([
 	["inbox", "INBOX"],
@@ -25,7 +25,7 @@ const DAY_MS = 86_400_000;
 
 /** Reads `words`, `now` being what ages are counted from. Throws `UnknownSearch`. */
 export function parseSearch(words: string, now: number): Search {
-	let place: Search["place"] = { _tag: "Everywhere" };
+	let place: Search["place"] | undefined;
 	const criteria: ImapPart[] = [];
 	for (const [whole, name = "", quoted, plain] of words.matchAll(/(?:([a-z_]+):)?(?:"([^"]*)"|(\S+))/gi)) {
 		const value = quoted ?? plain ?? "";
@@ -42,11 +42,12 @@ export function parseSearch(words: string, now: number): Search {
 				criteria.push(name.toUpperCase(), { text: value });
 				break;
 			case "label":
+				if (place !== undefined) throw unknown(whole);
 				place = { _tag: "Label", name: value };
 				break;
 			case "in": {
 				const folder = FOLDERS.get(value.toLowerCase());
-				if (folder === undefined) throw unknown(whole);
+				if (folder === undefined || place !== undefined) throw unknown(whole);
 				place = { _tag: "Folder", name: folder };
 				break;
 			}
@@ -70,7 +71,7 @@ export function parseSearch(words: string, now: number): Search {
 				throw unknown(whole);
 		}
 	}
-	return { place, criteria: criteria.length === 0 ? ["ALL"] : criteria };
+	return { place: place ?? { _tag: "Everywhere" }, criteria: criteria.length === 0 ? ["ALL"] : criteria };
 }
 
 /** A day as IMAP writes it: 31-Dec-2026. */

@@ -45,7 +45,7 @@ import { messages } from "./messages.ts";
 import { mailPlugin } from "./plugin.ts";
 import { keptMailbox, keptSignIn, type MailSignIn, type OpenMailbox } from "./sign-ins.ts";
 import { moveEmail, type Sorted, sortEmail } from "./sort-email.ts";
-import { afterInbox, afterProblem, lookFrom, minuteMs, startedAt, type Watch, wakeText } from "./watch.ts";
+import { afterInbox, afterProblem, handedOver, lookFrom, minuteMs, startedAt, type Watch, wakeText } from "./watch.ts";
 
 const Accounts = mailPlugin.table("accounts", {
 	version: 1,
@@ -167,11 +167,12 @@ export function serveAccounts(host: FacetHost<PiRoamPrincipal>): void {
 				}
 			};
 
-			/** As `attempt`, for a caller: a problem is an error in words they can act on. */
+			/** As `attempt`, for a caller: a problem is an error in words they can act on, `unanswered` if no answer came. */
 			const inMailbox = async <A>(
 				id: AccountId,
 				work: (account: Account) => Effect.Effect<A, MailProblem, Mailbox>,
 				ctx: Ctx<PiRoamPrincipal>,
+				unanswered = "Try again later.",
 			): Promise<A> => {
 				const account = await read(id, ctx);
 				if (account === undefined || account.signIn === "")
@@ -183,7 +184,7 @@ export function serveAccounts(host: FacetHost<PiRoamPrincipal>): void {
 					case "SignInEnded":
 						throw failure("signed-out", `${reason} A person signs in again at the account's settings.`);
 					case "MailUnavailable":
-						throw failure("unavailable", `${reason} Try again later.`);
+						throw failure("unavailable", `${reason} ${unanswered}`);
 					case "MailRefused":
 						throw failure("refused", reason);
 				}
@@ -495,14 +496,21 @@ export function serveAccounts(host: FacetHost<PiRoamPrincipal>): void {
 						account,
 						() => Mailbox.use((mailbox) => mailbox.draft({ to, cc, subject, body, answers })),
 						ctx,
+						"The draft may have been saved all the same: have the person look among the drafts before you try again.",
 					);
 				},
 				watch: async ({ account, session }, ctx) => {
 					const now = Date.now();
+					const before = await read(account, ctx);
+					const isFree = before === undefined || before.session === "" || !(await mayBeTold(before, ctx));
 					const other = await self.tx(async (tx) => {
 						const current: Account | undefined = await tx.get(accounts, { account });
 						if (current === undefined || current.session === session) return false;
-						if (current.session !== "") return true;
+						if (current.session !== "" && current.watch !== null) {
+							if (!isFree || current.session !== before?.session) return true;
+							tx.update(accounts, { account }, { session, watch: handedOver(current.watch), undelivered: "" });
+							return false;
+						}
 						tx.update(accounts, { account }, { session, watch: startedAt(now), undelivered: "" });
 						return false;
 					}, ctx);

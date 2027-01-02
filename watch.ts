@@ -50,6 +50,12 @@ export const startedAt = (now: number): Watch => ({
 	message: null,
 });
 
+/** The watch of a chat that can't be told any more, for another chat: what came meanwhile is told, and any trouble anew. */
+export const handedOver = (watch: Watch): Watch => ({
+	...watch,
+	trouble: watch.trouble === null ? null : { ...watch.trouble, told: "nothing" },
+});
+
 /** The earliest arrival the next check asks for. It reaches back over the time Roam was off. */
 export const lookFrom = ({ since, checkedAt }: Watch): number => Math.max(since, checkedAt - LOOK_BACK_MS);
 

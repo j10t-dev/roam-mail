@@ -242,6 +242,7 @@ class Talk {
 				return "OK LIST";
 			case "SELECT":
 			case "EXAMINE":
+				if (first === "Labels/Group") return "NO no such mailbox";
 				this.#folder = first;
 				this.#mayChange = command === "SELECT";
 				this.#say(`${this.#emails().length} EXISTS`);

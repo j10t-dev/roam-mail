@@ -208,7 +208,7 @@ class BridgeMailbox {
 		// Bridge takes a counted block here for a folder's name.
 		const { lines } = await this.#connection.command("LIST", ["LIST", '""', `"${LABELS}*"`]);
 		return lines
-			.filter(([flags]) => !(Array.isArray(flags) && flags.includes("\\Noselect")))
+			.filter((line) => !line.some((value) => Array.isArray(value) && value.includes("\\Noselect")))
 			.map((line) => labelOf(String(line.at(-1))));
 	}
 

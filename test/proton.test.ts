@@ -103,6 +103,12 @@ describe("sorting in Proton Mail", () => {
 	});
 });
 
+describe("the labels in Proton Mail", () => {
+	it("GIVEN a folder that only holds others WHEN the labels are listed THEN it is none of them", async () => {
+		assert.equal((await use((mailbox) => mailbox.labels)).includes("Group"), false);
+	});
+});
+
 describe("searching in Proton Mail", () => {
 	for (const [query, subjects] of [
 		["subject:receipt", ["Receipt"]],
@@ -124,6 +130,12 @@ describe("searching in Proton Mail", () => {
 		const problem = await problemOf((mailbox) => mailbox.search({ query: "has:attachment", page: null }));
 		assert.match(problem.reason, /can't search for "has:attachment". It knows from:/);
 	});
+
+	for (const query of ["label:Keep in:inbox", "in:inbox label:Keep", "label:Keep label:Jobs"])
+		it(`GIVEN two places WHEN "${query}" is searched THEN it says so instead of looking in one`, async () => {
+			const problem = await problemOf((mailbox) => mailbox.search({ query, page: null }));
+			assert.match(problem.reason, /only one in: or label:/);
+		});
 
 	for (const query of ['subject:""', "subject:Grüße"])
 		it(`GIVEN what Bridge can't look for WHEN ${query} is searched THEN it says so instead of "none"`, async () => {

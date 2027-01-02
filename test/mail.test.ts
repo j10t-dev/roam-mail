@@ -9,6 +9,7 @@ import {
 	BACKGROUND_CONTEXT as context,
 	type SessionId,
 	until,
+	Workspace,
 	type WorkspaceId,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
@@ -123,6 +124,17 @@ describe("an agent with a mailbox", () => {
 		await atSettings(world, at, (edit, ctx) => edit.setMayChange({ mayChange: true }, ctx));
 		assert.match(await say(world, chat, "Sort it now"), /\\"changed\\"/);
 		assert.deepEqual(google.emails[0]?.labelIds, ["INBOX", "Label_6"]);
+	});
+
+	it("GIVEN Google that fails while a draft is saved WHEN the agent hears of it THEN it is told to look before it tries again", async () => {
+		const at = await connected();
+		await atSettings(world, at, (edit, ctx) => edit.setMayChange({ mayChange: true }, ctx));
+		google.failing = { times: 9, status: 503, tool: "create_draft" };
+		const asked = { account: at.account, to: ["ada@example.com"], subject: "Lunch", body: "On Friday?" };
+		await agentsAnswer(world, [toolCall("draft", asked), "It failed."]);
+		const said = await say(world, await newChat(world, "Mail"), "Draft it");
+		assert.match(said, /may have been saved all the same/);
+		assert.doesNotMatch(said, /Try again later/);
 	});
 
 	it("GIVEN two sorts at once WHEN each gives another label THEN the email gets one of them", async () => {
@@ -291,6 +303,29 @@ describe("a watched mailbox", () => {
 		assert.equal(all.length, 2);
 		assert.match(all[1] ?? "", /Their ids: meanwhile/);
 		assert.equal((await viewOf(at, ({ watching }) => watching?.trouble === null)).signedIn, true);
+	});
+
+	it("GIVEN a watching chat that was archived WHEN another chat watches THEN it is told, of the mail between too", async () => {
+		const { chat, at } = await watching([]);
+		await asOwner(world, async (ctx) => {
+			const above = withTicks(await ctx.get(Workspace, { workspace: world.pi }), "move")!;
+			await above.archiveWorkspace({ workspace: placeOf(chat), archived: true }, ctx);
+		});
+		google.arrives({ id: "between" });
+		await wait(A_WHILE);
+
+		await agentsAnswer(world, [toolCall("watch", { account: at.account }), "I watch it now.", "Told."]);
+		const next = await newChat(world, "Mail again");
+		await say(world, next, "Watch my mail");
+
+		assert.match((await toldIn(world, next, 1))[0] ?? "", /Their ids: between/);
+	});
+
+	it("GIVEN a chat that watches WHEN another one asks THEN it is refused, and the first is told", async () => {
+		const { chat, at } = await watching(["Told."]);
+		await agentsAnswer(world, [toolCall("watch", { account: at.account }), "I can't."]);
+		const said = await say(world, await newChat(world, "Another"), "Watch my mail");
+		assert.match(said, /Another chat is told of this mailbox's email/);
 	});
 
 	it("GIVEN a chat that watches WHEN a person stops it THEN nothing wakes it", async () => {
