@@ -322,7 +322,7 @@ describe("a watched mailbox", () => {
 	});
 
 	it("GIVEN a chat that watches WHEN another one asks THEN it is refused, and the first is told", async () => {
-		const { chat, at } = await watching(["Told."]);
+		const { at } = await watching(["Told."]);
 		await agentsAnswer(world, [toolCall("watch", { account: at.account }), "I can't."]);
 		const said = await say(world, await newChat(world, "Another"), "Watch my mail");
 		assert.match(said, /Another chat is told of this mailbox's email/);

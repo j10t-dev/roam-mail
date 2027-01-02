@@ -89,6 +89,7 @@ npm install --ignore-scripts
 npm run format
 npm run check
 npm test            # needs openssl and Chrome or Chromium, but no network and no account
+git config core.hooksPath scripts/hooks   # once: a push then runs the check and the tests, and stops if one fails
 ```
 
 `docs/testing-with-bridge.md` says how to run the Proton tests against the real Bridge with a made-up account.
