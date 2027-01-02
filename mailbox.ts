@@ -60,6 +60,9 @@ export type Found = {
 /** What to change on an email. Nothing else can be changed: no label goes, and nothing becomes unread. */
 export type Change = { readonly id: string; readonly addLabel: string | null; readonly markRead: boolean };
 
+/** The one way a label goes: `from` is taken off an email and `to` put on it. Both are names. */
+export type Move = { readonly id: string; readonly from: string; readonly to: string };
+
 export type Draft = {
 	readonly to: readonly string[];
 	readonly cc: readonly string[];
@@ -91,6 +94,8 @@ export class Mailbox extends Context.Service<
 		readonly labels: Effect.Effect<readonly string[], MailProblem>;
 		/** Asking twice for the same change is the same as asking once. */
 		readonly change: (change: Change) => Effect.Effect<void, MailProblem>;
+		/** Moves an email between two labels. Nothing else of it changes, and it may be outside the inbox. */
+		readonly move: (move: Move) => Effect.Effect<void, MailProblem>;
 		/** Saves a draft and answers where the person can open it. */
 		readonly draft: (draft: Draft) => Effect.Effect<{ readonly link: string }, MailProblem>;
 	}

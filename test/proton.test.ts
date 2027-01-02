@@ -152,6 +152,39 @@ describe("a draft in Proton Mail", () => {
 	});
 });
 
+describe("moving a label in Proton Mail", () => {
+	it("GIVEN an unread email with two labels WHEN one is moved THEN the other and its read state stay", async () => {
+		await proton.arrives({ subject: "Parcel" });
+		const { id } = await read("Parcel");
+		for (const addLabel of ["Waiting", "Jobs"])
+			await use((mailbox) => mailbox.change({ id, addLabel, markRead: false }));
+		await use((mailbox) => mailbox.move({ id, from: "Waiting", to: "Keep" }));
+		assert.deepEqual((await read("Parcel")).labels.sort(), ["Jobs", "Keep"]);
+		const there = await stored("Parcel");
+		assert.deepEqual(
+			[there.unread, there.in.includes("INBOX"), there.in.includes("Labels/Waiting")],
+			[true, true, false],
+		);
+	});
+
+	it("GIVEN a read email that has both labels WHEN it is moved THEN only the first label goes, and it stays read", async () => {
+		await proton.arrives({ subject: "Refund" });
+		const { id } = await read("Refund");
+		for (const addLabel of ["Waiting", "Keep"])
+			await use((mailbox) => mailbox.change({ id, addLabel, markRead: true }));
+		await use((mailbox) => mailbox.move({ id, from: "Waiting", to: "Keep" }));
+		assert.deepEqual((await read("Refund")).labels, ["Keep"]);
+		assert.equal((await stored("Refund")).unread, false);
+	});
+
+	it("GIVEN an email without the label WHEN it is moved THEN nothing changes", async () => {
+		const { id } = await read("Lunch");
+		const problem = await problemOf((mailbox) => mailbox.move({ id, from: "Waiting", to: "Keep" }));
+		assert.deepEqual([problem._tag, problem.reason], ["MailRefused", 'It doesn\'t have the label "Waiting".']);
+		assert.equal((await stored("Lunch")).in.includes("Labels/Keep"), false);
+	});
+});
+
 describe("waiting for new email in Proton Mail", () => {
 	it(
 		"GIVEN someone who listens WHEN an email arrives THEN they are told, and go on listening",
@@ -185,11 +218,27 @@ describe("when Proton Mail fails", () => {
 			await proton.unreachable(true);
 			try {
 				const problem = await problemOf((mailbox) => mailbox.change({ id, addLabel: "People", markRead: false }));
-				assert.deepEqual([problem._tag, problem.reason], ["MailUnavailable", "Proton can't be reached just now."]);
+				saysItMayHaveChanged(problem);
 			} finally {
 				await proton.unreachable(false);
 			}
-			assert.equal((await stored("Lunch")).in.includes("Labels/People"), false);
+		},
+	);
+
+	it(
+		"GIVEN Proton out of reach WHEN an email is moved THEN it isn't reported as done",
+		{ timeout: 200_000 },
+		async () => {
+			await proton.arrives({ subject: "Booking" });
+			const { id } = await read("Booking");
+			await use((mailbox) => mailbox.change({ id, addLabel: "Waiting", markRead: false }));
+			await proton.unreachable(true);
+			try {
+				const problem = await problemOf((mailbox) => mailbox.move({ id, from: "Waiting", to: "Keep" }));
+				saysItMayHaveChanged(problem);
+			} finally {
+				await proton.unreachable(false);
+			}
 		},
 	);
 
@@ -260,6 +309,12 @@ const sort = (request: SortRequest): Promise<Sorted> =>
 	Effect.runPromise(
 		sortEmail(request, { labels: LABELS, mayChange: true }).pipe(Effect.provide(layerProton(proton.signIn))),
 	);
+
+/** Bridge refuses, or hangs up when it notices that Proton is gone. Then it may still make the change later. */
+const saysItMayHaveChanged = ({ _tag, reason }: MailProblem): void => {
+	assert.equal(_tag, "MailUnavailable");
+	assert.match(reason, /Proton can't be reached just now|Bridge doesn't answer/);
+};
 
 const stored = async (subject: string) => {
 	const found = (await proton.emails()).find((email) => email.subject === subject);

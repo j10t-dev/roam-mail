@@ -1,3 +1,14 @@
+## [0.4.0]
+
+### Added
+
+- A person can allow agents one move between two labels, such as from Waiting to Keep.
+- The labels agents may use are ticked in a list from the mailbox instead of typed.
+
+### Changed
+
+- A test run starts fewer servers and shares Roam's builds.
+
 ## [0.3.0]
 
 ### Added

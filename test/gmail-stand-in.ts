@@ -189,7 +189,9 @@ export class GmailStandIn {
 				if (email === undefined) return "Message not found.";
 				const { addLabelIds = [], removeLabelIds = [] } = args as Record<string, string[]>;
 				if (!this.forgetful)
-					email.labelIds = [...email.labelIds.filter((label) => !removeLabelIds.includes(label)), ...addLabelIds];
+					email.labelIds = [
+						...new Set([...email.labelIds.filter((label) => !removeLabelIds.includes(label)), ...addLabelIds]),
+					];
 				return { messageId: email.id, labelIds: email.labelIds };
 			}
 			case "create_draft":

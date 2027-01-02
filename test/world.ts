@@ -111,6 +111,17 @@ export const newAccount = (world: World, place: WorkspaceId, name = "Gmail"): Pr
 		return thing as string as AccountId;
 	});
 
+/** Signs an account's mailbox out and removes the account, so that nothing of it goes on. */
+export const removeAccount = (
+	world: World,
+	at: { readonly place: WorkspaceId; readonly account: AccountId },
+): Promise<void> =>
+	asOwner(world, async (ctx) => {
+		await (await settingsOf(at.place, at.account, ctx)).signOut({}, ctx);
+		const holder = withTicks(await ctx.get(Workspace, { workspace: at.place }), "move")!;
+		await holder.removeThing({ thing: at.account }, ctx);
+	});
+
 /** Runs `work` on an account as the owner at its settings. */
 export const atSettings = <A>(
 	world: World,

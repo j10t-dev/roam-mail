@@ -31,15 +31,18 @@ export default defineFacet((host, self) => {
 			const accounts = self.get(MailAccounts, {});
 			const stored = self.liveQuery(accounts.view.one, { account: thing }, { first: 1 });
 			const service = self.liveQuery(accounts.service.one, { account: thing }, { first: 1 });
+			const moveRule = self.liveQuery(accounts.moveRule.one, { account: thing }, { first: 1 });
 			return {
 				view: () =>
 					self.derive([stored, service], ([{ rows }, kept]) => {
 						const [view = DELETED] = rows;
 						return { ...view, service: view.signedIn ? (kept.rows[0] ?? GMAIL) : null };
 					}),
+				moveRule: () => self.derive([moveRule], ([{ rows }]) => rows[0] ?? null),
 				search: (asked, ctx) => accounts.search({ account: thing, asked }, ctx),
 				readEmail: ({ email }, ctx) => accounts.readEmail({ account: thing, email }, ctx),
 				sort: (asked, ctx) => accounts.sort({ account: thing, asked }, ctx),
+				move: ({ email }, ctx) => accounts.move({ account: thing, email }, ctx),
 				draft: (asked, ctx) => accounts.draft({ account: thing, asked }, ctx),
 				watch: (_args, ctx) => accounts.watch({ account: thing, session: chatOf(caller) }, ctx),
 				unwatch: (_args, ctx) =>
@@ -47,7 +50,9 @@ export default defineFacet((host, self) => {
 						caller.kind === "agent" ? { account: thing, session: caller.session } : { account: thing },
 						ctx,
 					),
+				mailboxLabels: (_args, ctx) => accounts.mailboxLabels({ account: thing }, ctx),
 				setLabels: ({ labels }, ctx) => accounts.setLabels({ account: thing, labels }, ctx),
+				setMoveRule: ({ rule }, ctx) => accounts.setMoveRule({ account: thing, rule }, ctx),
 				setMayChange: ({ mayChange }, ctx) => accounts.setMayChange({ account: thing, mayChange }, ctx),
 				startSignIn: async ({ method }, ctx) =>
 					(await ctx.get(CredentialSignIns, { person: personOf(caller) })).start(
@@ -59,8 +64,8 @@ export default defineFacet((host, self) => {
 				signOut: (_args, ctx) => accounts.signOut({ account: thing }, ctx),
 			};
 		},
-		// A page from before accounts had a service.
-		accepts: { 1: { state: { view: ({ service: _, ...view }) => view } } },
+		// Pages from before accounts had a service, and from before they had a move.
+		accepts: { 1: { state: { view: ({ service: _, ...view }) => view } }, 2: {} },
 		making: async ({ thing }, ctx) => {
 			await (await ctx.get(MailAccounts, {})).make({ account: thing }, ctx);
 		},

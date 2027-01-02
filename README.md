@@ -20,7 +20,7 @@ You need your own client at Google, because Google lets no shared one in without
 2. Make a **Desktop** client there and download its file, `client_secret….json`.
 3. In the account's settings, press **Connect a mailbox**, then **Gmail, at Google**, and paste the text of that file.
 4. Open Google's page and allow everything it asks. If Roam runs on another computer, your browser ends on a page that can't be opened. That is right: copy the page's address and paste it in Roam.
-5. Type the labels agents may use, one per line, as Gmail shows them, and press **Save**.
+5. Tick the labels agents may use, up to 20. The list comes from the mailbox itself. If it can't be read, a text box takes their names instead.
 
 ### Connect Proton Mail
 
@@ -29,7 +29,7 @@ This goes through [Proton Mail Bridge](https://proton.me/mail/bridge), Proton's 
 1. Install Bridge there. For a 64-bit ARM computer such as a Raspberry Pi, Proton publishes no Linux build: `bridge/build.sh v3.27.3 out` builds it from Proton's source on a faster computer with Docker, and `bridge/install.sh out/bridge`, run as root on the other one, sets it up as a service with a user of its own.
 2. Run `sudo proton-login` there and sign in. `info` shows a username and a password that Bridge makes for mail programs.
 3. Make a second **Mail account** in Roam, press **Connect a mailbox**, then **Proton Mail, through Proton Mail Bridge**, and paste both.
-4. Type the labels agents may use. They have to exist in Proton Mail.
+4. Tick the labels agents may use. They have to exist in Proton Mail.
 
 What is different from Gmail: a search knows only the common words (`from:`, `subject:`, `is:unread`, `label:`, `newer_than:` and a few more). Spam and Trash are never shown. An email's link opens a search for its subject, because Bridge doesn't say where it is. While Proton can't be reached, Bridge answers from what it has or not at all; new email is told once it is back. Words with letters like é or ü can't be searched, and a search by words in a large mailbox needs `in:inbox` or `label:` beside it.
 
@@ -43,9 +43,12 @@ A new account is a trial: agents read the mailbox and say what they would do, an
 | --- | --- |
 | Read and search | always |
 | Add one of the labels you allow, to an email in the inbox that has none of them yet | once you allow changes |
+| Move an email from one of those labels to another, such as from Waiting to Keep | once you allow changes and name the two labels |
 | Mark as read | once you allow changes |
 | Write a draft | once you allow changes |
-| Send, delete, archive, mark as unread, remove or make a label, make a filter | never: the plugin has no way to do it |
+| Send, delete, archive, mark as unread, take a label off in any other way, make a label, make a filter | never: the plugin has no way to do it |
+
+**The move.** In the account's settings, **Move from** and **Move to** name the two labels. There is one such move for each account, and none until you choose it. The email keeps its read status and its other labels, and it may be outside the inbox: what waited is often archived by then. If either label is no longer allowed, or you sign out, the move ends.
 
 After each change the plugin reads the email again, and the agent is told what is so, not what it asked for.
 
@@ -66,7 +69,7 @@ After each change the plugin reads the email again, and the agent is told what i
 
 ## For agents
 
-The tools are `j10t__mail__account__<verb>`, called from scripts: `accounts`, `search`, `read`, `sort`, `draft`, `watch` and `unwatch`. `api("j10t__mail__account")` explains each.
+The tools are `j10t__mail__account__<verb>`, called from scripts: `accounts`, `search`, `read`, `sort`, `move`, `draft`, `watch` and `unwatch`. `api("j10t__mail__account")` explains each.
 
 To sort a mailbox:
 
@@ -75,6 +78,7 @@ To sort a mailbox:
 3. `read` the email. That doesn't mark it as read.
 4. `sort` it with a label's name, `markRead`, or both. It acts on that one email, not its conversation. Call it in a trial too: it says what would happen.
 5. Report what `sort` answers. After an error, `read` the email to see how it is, and `sort` it again if it is unchanged: you aren't told of it a second time. A wrong label is for the person to change.
+6. `move` takes one email from the first label of `moveRule` to the second. `accounts` shows that rule; null means that no move is allowed. It answers as `sort` does.
 
 `draft` takes plain addresses and plain text. With `answers`, it replies to that email.
 

@@ -28,7 +28,13 @@ import { mailPlugin } from "./plugin.ts";
 
 /** A label by name, as the mail service shows it. */
 export const LabelName = str({ min: 1, max: 225 });
-export const LabelNames = arr(LabelName, { max: 20 });
+/** The most labels agents may give. */
+export const LABELS_MAX = 20;
+export const LabelNames = arr(LabelName, { max: LABELS_MAX });
+
+/** The one move between two of those labels that agents may make; null: none. */
+export const MoveRule = union([obj({ from: LabelName, to: LabelName }), nul()]);
+export type MoveRule = Static<typeof MoveRule>;
 
 /** Google's mail. */
 export const GMAIL = "gmail";
@@ -162,11 +168,37 @@ const AccountKindV1 = mailPlugin.thing("account", {
 	},
 });
 
+/** The second: a second mail service. */
+export const AccountKindV2 = AccountKindV1.evolve((e) => e.state("view", AccountView));
+
 /**
  * A mail account. Read shows its settings; Use (agents, by being in its place) reads and sorts mail; Edit (people only)
  * signs in and says what agents may do.
  */
-export const AccountKind = AccountKindV1.evolve((e) => e.state("view", AccountView));
+export const AccountKind = AccountKindV2.evolve((e) =>
+	e
+		.addState("moveRule", MoveRule)
+		/** Moves one email as the rule says. */
+		.addMethod("move", obj({ email: EmailId }), SortAnswer)
+		/** Every label the mailbox has, for a person to choose from. */
+		.addMethod("mailboxLabels", obj({}), obj({ labels: arr(str()) }))
+		.addMethod("setMoveRule", obj({ rule: MoveRule }), nul())
+		.changeTick("read", { gives: ["view", "moveRule"] })
+		.changeTick("use", { gives: ["read", "search", "readEmail", "sort", "move", "draft", "watch", "unwatch"] })
+		.changeTick("edit", {
+			gives: [
+				"read",
+				"unwatch",
+				"mailboxLabels",
+				"setLabels",
+				"setMayChange",
+				"setMoveRule",
+				"startSignIn",
+				"signIn",
+				"signOut",
+			],
+		}),
+);
 
 export type AccountId = IdOf<typeof AccountKind>;
 export const AccountId = str<AccountId>();

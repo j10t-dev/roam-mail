@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { type Sorted, type SortRequest, type SortRules, sortEmail } from "../sort-email.ts";
+import { type MoveRules, moveEmail, type Sorted, type SortRequest, type SortRules, sortEmail } from "../sort-email.ts";
 import { GmailStandIn, LABELS } from "./gmail-stand-in.ts";
 import { inMailbox } from "./in-mailbox.ts";
 
@@ -78,6 +78,65 @@ describe("sorting an email", () => {
 		);
 	});
 });
+
+const RULE = { from: "Waiting", to: "Keep" };
+const WAITING = "Label_2";
+const KEEP = "Label_4";
+const JOBS = "Label_5";
+
+describe("moving an email from one label to another", () => {
+	for (const [what, before, after] of [
+		["is unread and has another label", ["INBOX", "UNREAD", WAITING, JOBS], ["INBOX", "UNREAD", JOBS, KEEP]],
+		["is read and archived", [WAITING], [KEEP]],
+		["has both labels", ["INBOX", WAITING, KEEP], ["INBOX", KEEP]],
+	] as const)
+		it(`GIVEN an email that ${what} WHEN it is moved THEN only the two labels change`, async () => {
+			arrivesWith(...before);
+			const moved = await move();
+			assert.equal(moved.outcome, "changed");
+			assert.deepEqual([...labelIds()].sort(), [...after].sort());
+		});
+
+	for (const [what, labels, rules, reason] of [
+		["no move is allowed", ["INBOX", WAITING], { rule: null }, /No move is allowed/],
+		["the email lacks the label to take off", ["INBOX", JOBS], {}, /doesn't have the label "Waiting"/],
+		[
+			"the mailbox no longer has the label to give",
+			["INBOX", WAITING],
+			{ rule: { from: "Waiting", to: "Gone" } },
+			/no longer has a label called "Gone"/,
+		],
+	] as const)
+		it(`GIVEN that ${what} WHEN it is moved THEN nothing changes and the answer says why`, async () => {
+			arrivesWith(...labels);
+			const moved = await move(rules);
+			assert.equal(moved.outcome, "unchanged");
+			assert.match(moved.reason, reason);
+			assert.deepEqual(labelIds(), labels);
+			assert.equal(google.calls.includes("update_message_labels"), false);
+		});
+
+	it("GIVEN a trial WHEN an email is moved THEN the answer says what would happen and nothing does", async () => {
+		arrivesWith("INBOX", WAITING);
+		assert.equal((await move({ mayChange: false })).outcome, "would change");
+		assert.deepEqual(labelIds(), ["INBOX", WAITING]);
+	});
+
+	it("GIVEN Google that forgets the change WHEN an email is moved THEN it isn't reported as done", async () => {
+		arrivesWith("INBOX", WAITING);
+		google.forgetful = true;
+		assert.equal((await move()).outcome, "unclear");
+	});
+
+	it("GIVEN a change Google never answers WHEN an email is moved THEN the error says it may be changed", async () => {
+		arrivesWith("INBOX", WAITING);
+		google.failing = { times: 9, status: 503, tool: "update_message_labels" };
+		await assert.rejects(move(), { reason: /may have been changed/ });
+	});
+});
+
+const move = (rules: Partial<MoveRules> = {}): Promise<Sorted> =>
+	inMailbox(google, moveEmail("one", { rule: RULE, mayChange: true, ...rules }));
 
 const arrivesWith = (...labels: readonly string[]): void => {
 	google.arrives({ id: "one", labelIds: [...labels] });

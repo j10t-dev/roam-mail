@@ -28,6 +28,7 @@ import {
 	type MailProblem,
 	MailRefused,
 	MailUnavailable,
+	type Move,
 	SignInEnded,
 } from "./mailbox.ts";
 import { imapDay, parseSearch, UnknownSearch } from "./search-words.ts";
@@ -59,6 +60,7 @@ export const layerProton = (signIn: BridgeSignIn): Layer.Layer<Mailbox, MailProb
 					read: (id) => attempt(async () => bridge.read(id)),
 					labels: attempt(async () => bridge.labels()),
 					change: (change) => attempt(async () => bridge.change(change)),
+					move: (move) => attempt(async () => bridge.move(move)),
 					draft: (draft) => attempt(async () => bridge.draft(draft)),
 				});
 			}),
@@ -104,8 +106,10 @@ function problemOf(error: unknown): MailProblem {
 		return new SignInEnded({ reason: "Proton Mail Bridge was set up anew, or another program took its place." });
 	if (error instanceof Refusal || error instanceof UnknownSearch) return new MailRefused({ reason: error.message });
 	if (error instanceof ImapRefused)
-		// Bridge passes on what became of its own request to Proton: 503 PUT https://…
-		return /^(?:\[[^\]]*\] )?5\d\d |no such host|connection|timeout|deadline/i.test(error.message)
+		// Bridge passes on what became of its own request to Proton: 503 PUT https://…, for a move after the step.
+		return /^(?:\[[^\]]*\] )?(?:(?:un)?labeling messages: )?5\d\d |no such host|connection|timeout|deadline/i.test(
+			error.message,
+		)
 			? new MailUnavailable({ reason: "Proton can't be reached just now." })
 			: new MailRefused({ reason: `Proton Mail Bridge refused: ${error.message}` });
 	return new MailUnavailable({
@@ -222,6 +226,22 @@ class BridgeMailbox {
 		} catch (error) {
 			// The label is there by now: this is no plain refusal.
 			throw addLabel === null ? error : new ImapLost(error instanceof Error ? error.message : String(error));
+		}
+	}
+
+	async move({ id, from, to }: Move): Promise<void> {
+		const { protonId, receivedAt } = wantedOf(id);
+		if (!(await this.labels()).includes(to)) throw new Refusal(`The mailbox has no label called "${to}".`);
+		await this.#connection.command("SELECT", ["SELECT", folderText(LABELS + from)]);
+		const uid = (await this.#uidsOf([receivedAt])).get(protonId);
+		if (uid === undefined) throw new Refusal(`It doesn't have the label "${from}".`);
+		try {
+			// Bridge gives the label of the folder it goes to, then takes off the one of the folder it leaves.
+			await this.#connection.command("MOVE", ["UID MOVE", uid, folderText(LABELS + to)]);
+		} catch (error) {
+			// Either step may have happened, so no answer to this is a plain refusal.
+			if (problemOf(error)._tag === "MailUnavailable") throw error;
+			throw new ImapLost(error instanceof Error ? error.message : String(error));
 		}
 	}
 

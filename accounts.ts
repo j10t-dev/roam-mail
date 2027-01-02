@@ -44,7 +44,7 @@ import { type EmailSummary, Mailbox, type MailProblem, MailUnavailable, SignInEn
 import { messages } from "./messages.ts";
 import { mailPlugin } from "./plugin.ts";
 import { keptMailbox, keptSignIn, type MailSignIn, type OpenMailbox } from "./sign-ins.ts";
-import { sortEmail } from "./sort-email.ts";
+import { moveEmail, type Sorted, sortEmail } from "./sort-email.ts";
 import { afterInbox, afterProblem, lookFrom, minuteMs, startedAt, type Watch, wakeText } from "./watch.ts";
 
 const Accounts = mailPlugin.table("accounts", {
@@ -80,6 +80,13 @@ const Services = mailPlugin.table("services", {
 	key: ["account"],
 });
 
+/** The move between two labels a person allowed, if any. A table of its own, as the services' is. */
+const Moves = mailPlugin.table("moves", {
+	version: 1,
+	columns: { account: AccountId, fromLabel: str(), toLabel: str() },
+	key: ["account"],
+});
+
 /** The emails a chat was told of: none is told twice. */
 const ToldEmails = mailPlugin.table("told-emails", {
 	version: 1,
@@ -98,11 +105,12 @@ export function serveAccounts(host: FacetHost<PiRoamPrincipal>): void {
 			const accounts = self.table(Accounts);
 			const toldEmails = self.table(ToldEmails);
 			const services = self.table(Services);
+			const moves = self.table(Moves);
 			const secrets = self.get(Secrets, {});
 			const runtime = self.registry(ServerRuntime);
 			/** The mailbox of each sign-in, by what the vault calls it: one for all its users, so they renew it in turn. */
 			const mailboxes = new Map<string, Promise<OpenMailbox>>();
-			/** One sort of an account at a time, and one check. */
+			/** One sort or move of an account at a time, and one check. */
 			const sortInTurn = turns();
 			const checkInTurn = turns();
 			/** The accounts whose next check was asked for and hasn't begun. */
@@ -337,6 +345,11 @@ export function serveAccounts(host: FacetHost<PiRoamPrincipal>): void {
 					{ map: ({ service }) => service as AccountView["service"] & string },
 					{ one: ({ account }) => query(Services).where((row) => eq(row.account, account)) },
 				),
+				moveRule: self.queries(
+					moves,
+					{ map: ruleOf },
+					{ one: ({ account }) => query(Moves).where((row) => eq(row.account, account)) },
+				),
 				make: ({ account }, ctx) =>
 					self.tx((tx) => {
 						tx.put(accounts, {
@@ -354,6 +367,7 @@ export function serveAccounts(host: FacetHost<PiRoamPrincipal>): void {
 					self.tx((tx) => {
 						tx.delete(accounts, { account });
 						tx.delete(services, { account });
+						tx.delete(moves, { account });
 						tx.deleteWhere(toldEmails, (row) => eq(row.account, account));
 						return null;
 					}, ctx),
@@ -389,20 +403,48 @@ export function serveAccounts(host: FacetHost<PiRoamPrincipal>): void {
 					await self.tx((tx) => {
 						// The next mailbox starts with a trial.
 						tx.update(accounts, { account }, { mayChange: false, session: "", watch: null, undelivered: "" });
+						tx.delete(moves, { account });
 						tx.deleteWhere(toldEmails, (row) => eq(row.account, account));
 					}, ctx);
 					await keepOnly(account, "", ctx);
 					return null;
 				},
+				mailboxLabels: async ({ account }, ctx) => {
+					const there = await inMailbox(account, () => Mailbox.use((mailbox) => mailbox.labels), ctx);
+					return { labels: [...there] };
+				},
 				setLabels: async ({ account, labels }, ctx) => {
 					const wanted = [...new Set(labels)];
 					const there = await inMailbox(account, () => Mailbox.use((mailbox) => mailbox.labels), ctx);
-					const unknown = wanted.filter((name) => !there.includes(name));
+					const allowed = (await read(account, ctx))?.labels ?? [];
+					const unknown = wanted.filter((name) => !there.includes(name) && !allowed.includes(name));
 					if (unknown.length > 0)
 						throw invalid("args", `mail: the mailbox has no label ${unknown.join(", ")}`, {
 							message: messages.message("unknownLabel", unknown.map((name) => `"${name}"`).join(", ")),
 						});
-					await update(account, { labels: wanted }, ctx);
+					await self.tx(async (tx) => {
+						tx.update(accounts, { account }, { labels: wanted });
+						const rule = await tx.get(moves, { account });
+						if (rule !== undefined && !(wanted.includes(rule.fromLabel) && wanted.includes(rule.toLabel)))
+							tx.delete(moves, { account });
+					}, ctx);
+					return null;
+				},
+				setMoveRule: async ({ account, rule }, ctx) => {
+					await self.tx(async (tx) => {
+						if (rule === null) return tx.delete(moves, { account });
+						const { from, to } = rule;
+						const allowed: Account["labels"] = (await tx.get(accounts, { account }))?.labels ?? [];
+						if (!allowed.includes(from) || !allowed.includes(to))
+							throw invalid("args", "mail: a move is between two of the labels agents may use", {
+								message: messages.message("moveNeedsAllowedLabels"),
+							});
+						if (from === to)
+							throw invalid("args", "mail: a move is between two different labels", {
+								message: messages.message("moveNeedsTwoLabels"),
+							});
+						tx.put(moves, { account, fromLabel: from, toLabel: to });
+					}, ctx);
 					return null;
 				},
 				setMayChange: async ({ account, mayChange }, ctx) => {
@@ -433,8 +475,15 @@ export function serveAccounts(host: FacetHost<PiRoamPrincipal>): void {
 							ctx,
 						),
 					);
-					const { from, subject, labels, unread, link } = sorted.email;
-					return { outcome: sorted.outcome, reason: sorted.reason, from, subject, labels, unread, link };
+					return answerOf(sorted);
+				},
+				move: async ({ account, email }, ctx) => {
+					const moved = await sortInTurn(account, async () => {
+						const kept = await self.tx((tx) => tx.get(moves, { account }), ctx);
+						const rule = kept === undefined ? null : ruleOf(kept);
+						return inMailbox(account, ({ mayChange }) => moveEmail(email, { rule, mayChange }), ctx);
+					});
+					return answerOf(moved);
 				},
 				draft: async ({ account, asked: { to, cc = [], subject, body, answers = null } }, ctx) => {
 					if ((await read(account, ctx))?.mayChange === false)
@@ -507,6 +556,21 @@ function turns(): <A>(account: AccountId, work: () => Promise<A>) => Promise<A> 
 		return turn;
 	};
 }
+
+const ruleOf = ({ fromLabel, toLabel }: { readonly fromLabel: string; readonly toLabel: string }) => ({
+	from: fromLabel,
+	to: toLabel,
+});
+
+const answerOf = ({ outcome, reason, email: { from, subject, labels, unread, link } }: Sorted) => ({
+	outcome,
+	reason,
+	from,
+	subject,
+	labels,
+	unread,
+	link,
+});
 
 const viewOf = ({ signIn, labels, mayChange, session, watch, undelivered }: Account): AccountFacts => ({
 	signedIn: signIn !== "",

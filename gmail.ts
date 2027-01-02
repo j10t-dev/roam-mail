@@ -83,6 +83,17 @@ export const layerGmail = (auth: GmailAuth): Layer.Layer<Mailbox, MailProblem> =
 					? call(GET_THREAD, { threadId: id, messageFormat }).pipe(Effect.map(({ messages: all = [] }) => all))
 					: Effect.succeed(messages);
 
+			/** Gmail's id of the label called `name`. */
+			const labelId = (name: string): Effect.Effect<string, MailProblem> =>
+				labels.pipe(
+					Effect.flatMap((names) => {
+						const found = [...names].find(([, each]) => each === name)?.[0];
+						return found === undefined
+							? Effect.fail(new MailRefused({ reason: `Gmail has no label called "${name}".` }))
+							: Effect.succeed(found);
+					}),
+				);
+
 			return Mailbox.of({
 				inbox: Effect.fn("Gmail.inbox")(function* (since: number): Effect.fn.Return<Inbox, MailProblem> {
 					const arrivals: Arrival[] = [];
@@ -139,15 +150,17 @@ export const layerGmail = (auth: GmailAuth): Layer.Layer<Mailbox, MailProblem> =
 				labels: labels.pipe(Effect.map((names): readonly string[] => [...names.values()])),
 
 				change: Effect.fn("Gmail.change")(function* ({ id, addLabel, markRead }) {
-					const names = yield* labels;
-					const labelId = [...names].find(([, name]) => name === addLabel)?.[0];
-					if (addLabel !== null && labelId === undefined)
-						return yield* new MailRefused({ reason: `Gmail has no label called "${addLabel}".` });
+					const added = addLabel === null ? null : yield* labelId(addLabel);
 					yield* call(UPDATE_LABELS, {
 						messageId: id,
-						...(labelId === undefined ? {} : { addLabelIds: [labelId] }),
+						...(added === null ? {} : { addLabelIds: [added] }),
 						...(markRead ? { removeLabelIds: ["UNREAD"] } : {}),
 					});
+				}),
+
+				move: Effect.fn("Gmail.move")(function* ({ id, from, to }) {
+					const [taken, added] = yield* Effect.all([labelId(from), labelId(to)]);
+					yield* call(UPDATE_LABELS, { messageId: id, addLabelIds: [added], removeLabelIds: [taken] });
 				}),
 
 				draft: Effect.fn("Gmail.draft")(function* ({ to, cc, subject, body, answers }) {

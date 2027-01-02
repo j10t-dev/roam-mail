@@ -262,6 +262,16 @@ class Talk {
 			}
 			case "UID COPY":
 				return this.#changes(first, (email) => this.#box.put(email, second));
+			case "UID MOVE":
+				// The real one says which of its two steps failed.
+				return this.#changes(
+					first,
+					(email) => {
+						this.#box.put(email, second);
+						if (this.#folder !== second) email.in.delete(this.#folder);
+					},
+					"labeling messages: ",
+				);
 			case "UID STORE":
 				if (this.#box.refusesReadMarks)
 					return "NO 429 PUT https://mail.proton.me/api/mail/v4/messages/read: too many requests";
@@ -276,10 +286,10 @@ class Talk {
 		}
 	}
 
-	#changes(uid: string, change: (email: Stored) => void): string {
+	#changes(uid: string, change: (email: Stored) => void, step = ""): string {
 		if (!this.#mayChange) return "NO the mailbox is read-only";
 		if (this.#box.unreachable)
-			return "NO 503 PUT https://mail.proton.me/api/mail/v4/messages: 503 Service Unavailable (Code=0, Status=503)";
+			return `NO ${step}503 PUT https://mail.proton.me/api/mail/v4/messages: 503 Service Unavailable (Code=0, Status=503)`;
 		for (const [email, here] of this.#emails()) if (String(here) === uid) change(email);
 		return "OK done";
 	}

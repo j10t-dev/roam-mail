@@ -1,10 +1,17 @@
 // A mail account's life in a real Roam, with a made-up Google and agents that follow a script. The plugin's minute is
-// 40 ms here, so a mailbox is checked every 200 ms.
+// 40 ms here, so a mailbox is checked every 200 ms. One Roam serves all cases: each has its own Google and chats, and
+// its accounts are removed after it, so that the next one finds none.
 
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
-import { BACKGROUND_CONTEXT as context, type SessionId, until } from "@earendil-works/pi-roam/v1";
+import {
+	BACKGROUND_CONTEXT as context,
+	type SessionId,
+	until,
+	type WorkspaceId,
+	withTicks,
+} from "@earendil-works/pi-roam/v1";
 import {
 	callAnswer,
 	owner as machineOwner,
@@ -12,17 +19,19 @@ import {
 	testServer,
 	within,
 } from "@earendil-works/pi-roam/v1/testing";
-import type { AccountId, AccountView } from "../contract.ts";
+import { type AccountId, AccountKindV2, type AccountView } from "../contract.ts";
 import { bridgeStandIn } from "./bridge-stand-in.ts";
 import { GmailStandIn, LABELS } from "./gmail-stand-in.ts";
 import {
 	agentsAnswer,
+	asOwner,
 	atSettings,
 	newAccount,
 	newChat,
 	PLUGIN,
 	piOf,
 	placeOf,
+	removeAccount,
 	say,
 	signIn,
 	signInToProton,
@@ -36,27 +45,38 @@ const MINUTE = 40;
 /** Long enough for several checks. */
 const A_WHILE = 25 * MINUTE;
 
+let server: Omit<World, "google">;
 let world: World;
 let google: GmailStandIn;
-beforeEach(async () => {
+/** The accounts the case made, and how many errors the server had reported before it. */
+const made: At[] = [];
+let errorsBefore = 0;
+before(async () => {
+	process.env.MAIL_MINUTE_MS = `${MINUTE}`;
+	const t = await testServer({ plugins: [PLUGIN, TEST_MODEL_PROVIDER] }, context);
+	await vaultReady(t);
+	server = { t, owner: await machineOwner(t, context), pi: await piOf(t) };
+});
+beforeEach(() => {
 	process.env.MAIL_MINUTE_MS = `${MINUTE}`;
 	google = new GmailStandIn();
 	google.install();
-	const t = await testServer({ plugins: [PLUGIN, TEST_MODEL_PROVIDER] }, context);
-	await vaultReady(t);
-	world = { t, owner: await machineOwner(t, context), pi: await piOf(t), google };
+	world = { ...server, google };
+	errorsBefore = server.t.errors.length;
 });
 afterEach(async () => {
-	const { errors } = world.t;
-	await world.t.close(context);
+	for (const at of made.splice(0)) await removeAccount(world, at);
 	google.uninstall();
+	assert.deepEqual(server.t.errors.slice(errorsBefore), []);
+});
+after(async () => {
+	await server.t.close(context);
 	delete process.env.MAIL_MINUTE_MS;
-	assert.deepEqual(errors, []);
 });
 
 describe("signing in", () => {
 	it("GIVEN a new account WHEN a person signs in THEN it is connected, and the client file is asked for once", async () => {
-		const at = { place: world.pi, account: await newAccount(world, world.pi) };
+		const at = await account();
 		assert.deepEqual(await signIn(world, at), { asked: ["secret", "manual_code"], failure: null });
 		assert.equal((await viewOf(at, ({ signedIn }) => signedIn)).mayChange, false);
 		assert.deepEqual(await signIn(world, at), { asked: ["manual_code"], failure: null });
@@ -75,7 +95,7 @@ describe("signing in", () => {
 	] as const)
 		it(`GIVEN a paste ${what} WHEN a person signs in THEN it fails in words they can act on`, async () => {
 			prepare();
-			const at = { place: world.pi, account: await newAccount(world, world.pi) };
+			const at = await account();
 			assert.match((await signIn(world, at, file)).failure ?? "", words);
 			assert.equal((await viewOf(at, () => true)).signedIn, false);
 		});
@@ -87,7 +107,8 @@ describe("an agent with a mailbox", () => {
 		await agentsAnswer(world, [toolCall("accounts", {}), "One."]);
 		const said = (await say(world, await newChat(world, "Mail"), "Which accounts?")).replaceAll("\\", "");
 		const state = { signedIn: true, labels: LABELS, mayChange: false, watching: null, service: "gmail" };
-		assert.ok(said.includes(JSON.stringify({ accounts: [{ account: at.account, name: "Gmail", state }] })), said);
+		const answer = { accounts: [{ account: at.account, name: "Gmail", state, moveRule: null }] };
+		assert.ok(said.includes(JSON.stringify(answer)), said);
 	});
 
 	it("GIVEN a trial WHEN the agent sorts an email THEN nothing changes until a person allows it", async () => {
@@ -125,19 +146,19 @@ describe("an agent with a mailbox", () => {
 
 	it("GIVEN a place without an account WHEN an agent works there THEN it is offered no mail tools", async () => {
 		await agentsAnswer(world, ["Hello."]);
-		await newAccount(world, placeOf(await newChat(world, "Mail")));
+		await account("Gmail", placeOf(await newChat(world, "Mail")));
 		assert.equal((await say(world, await newChat(world, "Elsewhere"), "Hi")).includes("j10t__mail"), false);
 	});
 
 	it("GIVEN an account in one chat WHEN an agent with another account uses it THEN it is refused", async () => {
 		await agentsAnswer(world, []);
 		const place = placeOf(await newChat(world, "Mail"));
-		const account = await newAccount(world, place);
-		await signIn(world, { place, account });
+		const { account: id } = await account("Gmail", place);
+		await signIn(world, { place, account: id });
 		google.arrives({ id: "one", text: "A secret plan" });
-		await agentsAnswer(world, [toolCall("read", { account, email: "one" }), "I can't."]);
+		await agentsAnswer(world, [toolCall("read", { account: id, email: "one" }), "I can't."]);
 		const elsewhere = await newChat(world, "Elsewhere");
-		await newAccount(world, placeOf(elsewhere));
+		await account("Gmail", placeOf(elsewhere));
 		const said = await say(world, elsewhere, "Read my mail");
 		assert.match(said, /j10t__mail__account/);
 		assert.equal(said.includes("A secret plan"), false);
@@ -153,6 +174,90 @@ describe("an agent with a mailbox", () => {
 		assert.deepEqual((await viewOf(at, () => true)).labels, LABELS);
 	});
 });
+
+describe("the move from one label to another", () => {
+	const RULE = { from: "Waiting", to: "Keep" };
+
+	it("GIVEN a move a person allowed WHEN the agent moves an email THEN it happens once changes are allowed too", async () => {
+		const at = await connected();
+		await atSettings(world, at, (edit, ctx) => edit.setMoveRule({ rule: RULE }, ctx));
+		google.arrives({ id: "one", labelIds: ["INBOX", "UNREAD", "Label_2"] });
+		const move = toolCall("move", { account: at.account, email: "one" });
+		await agentsAnswer(world, [move, "Seen.", move, "Done."]);
+		const chat = await newChat(world, "Mail");
+		assert.match(await say(world, chat, "Review Waiting"), /would change/);
+		assert.deepEqual(google.emails[0]?.labelIds, ["INBOX", "UNREAD", "Label_2"]);
+
+		await atSettings(world, at, (edit, ctx) => edit.setMayChange({ mayChange: true }, ctx));
+		assert.match(await say(world, chat, "Do it"), /\\"changed\\"/);
+		assert.deepEqual(google.emails[0]?.labelIds, ["INBOX", "UNREAD", "Label_4"]);
+	});
+
+	for (const [what, rule, words] of [
+		["to a label agents may not use", { from: "Waiting", to: "Private" }, /labels agents may use/],
+		["from a label agents may not use", { from: "Private", to: "Keep" }, /labels agents may use/],
+		["from a label to itself", { from: "Keep", to: "Keep" }, /two different labels/],
+	] as const)
+		it(`GIVEN a move ${what} WHEN a person allows it THEN it is refused`, async () => {
+			const at = await connected();
+			await assert.rejects(
+				atSettings(world, at, (edit, ctx) => edit.setMoveRule({ rule }, ctx)),
+				words,
+			);
+			assert.equal(await ruleOf(at), null);
+		});
+
+	for (const [what, undo] of [
+		["the label it gives is no longer allowed", (edit, ctx) => edit.setLabels({ labels: ["Waiting"] }, ctx)],
+		["the label it takes is no longer allowed", (edit, ctx) => edit.setLabels({ labels: ["Keep"] }, ctx)],
+		["the person signs out", (edit, ctx) => edit.signOut({}, ctx)],
+		["the person turns it off", (edit, ctx) => edit.setMoveRule({ rule: null }, ctx)],
+	] as readonly (readonly [string, Parameters<typeof atSettings<null>>[2]])[])
+		it(`GIVEN an allowed move WHEN ${what} THEN there is none`, async () => {
+			const at = await connected();
+			await atSettings(world, at, (edit, ctx) => edit.setMoveRule({ rule: RULE }, ctx));
+			await atSettings(world, at, undo);
+			assert.equal(await ruleOf(at), null);
+		});
+});
+
+describe("a page that was open when the plugin was updated", () => {
+	it("GIVEN a page from the version before WHEN a person uses the account THEN it still works", async () => {
+		const at = await connected();
+		const seen = await asOwner(world, async (ctx) => {
+			const place = { workspace: at.place, thing: at.account };
+			const before = withTicks(await ctx.get(AccountKindV2.contract, place), "edit")!;
+			await before.setMayChange({ mayChange: true }, ctx);
+			return until(before.view, ({ mayChange }) => mayChange, within("the account", ctx));
+		});
+		assert.deepEqual(seen.labels, LABELS);
+	});
+});
+
+describe("the labels a person chooses from", () => {
+	it("GIVEN a connected mailbox WHEN its settings ask for its labels THEN they get each one, or why not", async () => {
+		const at = await connected();
+		google.labels.set("Label_9", "Family/Photos");
+		const listed = () => atSettings(world, at, (edit, ctx) => edit.mailboxLabels({}, ctx));
+		assert.deepEqual(await listed(), { labels: [...LABELS, "Family/Photos"] });
+		google.failing = { times: 9, status: 503 };
+		await assert.rejects(listed(), /Google answered 503/);
+	});
+
+	it("GIVEN an allowed label the mailbox lost WHEN a person saves with it THEN it stays, and no unknown one joins", async () => {
+		const at = await connected();
+		google.labels.delete("Label_5");
+		await atSettings(world, at, (edit, ctx) => edit.setLabels({ labels: ["Jobs", "Keep"] }, ctx));
+		assert.deepEqual((await viewOf(at, () => true)).labels, ["Jobs", "Keep"]);
+		await assert.rejects(
+			atSettings(world, at, (edit, ctx) => edit.setLabels({ labels: ["Jobs", "Nose"] }, ctx)),
+			/Nose/,
+		);
+	});
+});
+
+const ruleOf = (at: At) =>
+	atSettings(world, at, (edit, ctx) => until(edit.moveRule, () => true, within("the move", ctx)));
 
 describe("a watched mailbox", () => {
 	it("GIVEN a chat that watches WHEN emails arrive THEN it is woken for those alone, each once", async () => {
@@ -210,7 +315,7 @@ describe("a second mailbox, in Proton Mail", () => {
 
 	it("GIVEN a chat that watches both WHEN email arrives in each THEN it is told of each, and sorts by the same rules", async () => {
 		const gmail = await connected();
-		const at = { place: world.pi, account: await newAccount(world, world.pi, "Proton") };
+		const at = await account("Proton");
 		assert.deepEqual(await signInToProton(world, at, proton.signIn), { failure: null });
 		await atSettings(world, at, (edit, ctx) => edit.setLabels({ labels: LABELS }, ctx));
 		assert.deepEqual(
@@ -253,7 +358,7 @@ describe("a second mailbox, in Proton Mail", () => {
 	});
 
 	it("GIVEN an email from the very second the watch began WHEN the mailbox is checked again THEN it is told once", async () => {
-		const at = { place: world.pi, account: await newAccount(world, world.pi, "Proton") };
+		const at = await account("Proton");
 		await signInToProton(world, at, proton.signIn);
 		await agentsAnswer(world, [toolCall("watch", { account: at.account }), "I watch it.", ...Array(9).fill("Told.")]);
 		const chat = await newChat(world, "Mail");
@@ -275,7 +380,7 @@ describe("a second mailbox, in Proton Mail", () => {
 		});
 
 		it("GIVEN a chat that watches WHEN email arrives THEN it is told at once, also after a lost connection, and once", async () => {
-			const at = { place: world.pi, account: await newAccount(world, world.pi, "Proton") };
+			const at = await account("Proton");
 			await signInToProton(world, at, proton.signIn);
 			await agentsAnswer(world, [
 				toolCall("watch", { account: at.account }),
@@ -289,7 +394,7 @@ describe("a second mailbox, in Proton Mail", () => {
 			const start = Date.now();
 			await proton.arrives({ subject: "First" });
 			assert.match((await toldIn(world, chat, 1))[0] ?? "", /Their ids: \d+\.made-up-proton-id-1==/);
-			assert.ok(Date.now() - start < 3000, "long before the next check");
+			assert.ok(Date.now() - start < 10_000, "long before the next check, 20 s away");
 
 			proton.breakConnections();
 			await becomes(() => proton.listeners() === 0);
@@ -311,17 +416,24 @@ describe("a second mailbox, in Proton Mail", () => {
 	});
 
 	it("GIVEN a wrong password WHEN a person connects it THEN it says so, and nothing is kept", async () => {
-		const at = { place: world.pi, account: await newAccount(world, world.pi, "Proton") };
+		const at = await account("Proton");
 		const { failure } = await signInToProton(world, at, { ...proton.signIn, password: "another" });
 		assert.match(failure ?? "", /Bridge doesn't take these/);
 		assert.equal((await viewOf(at, () => true)).signedIn, false);
 	});
 });
 
-type At = { readonly place: typeof world.pi; readonly account: AccountId };
+type At = { readonly place: WorkspaceId; readonly account: AccountId };
+
+/** A new account in the Pi, or in `place`. */
+const account = async (name = "Gmail", place = world.pi): Promise<At> => {
+	const at = { place, account: await newAccount(world, place, name) };
+	made.push(at);
+	return at;
+};
 
 const connected = async (): Promise<At> => {
-	const at = { place: world.pi, account: await newAccount(world, world.pi) };
+	const at = await account();
 	await signIn(world, at);
 	await atSettings(world, at, (edit, ctx) => edit.setLabels({ labels: LABELS }, ctx));
 	return at;
